@@ -175,96 +175,173 @@ STATIC EFI_STATUS ChWriteBytes (
 }
 
 /**
-  自识别：遍历 BootOrder → Boot####，按 FilePath 匹配本镜像，
-  读 OptionalData 首字节（'0'/'1'）。
-  匹配算法 = 标准 EDK2 模式（Boot#### 变量解析；FilePath 逐字节
-  比对——Boot#### 的 FilePath 与本镜像 LoadedImage->FilePath
-  同为 FvFile 设备路径）。
+  以下两个函数服务自识别（ChFindOwnBootOption）。
+  ⚠ 旧注释曾断言"Boot#### 的 FilePath 与本镜像 LoadedImage->FilePath 同为
+  FvFile 设备路径，可逐字节比对"——2026-12-26 真机证伪：菜单启动本应用后
+  自识别返回 invalid，动作条目全死。现改为枚举全部 Boot#### + 按 FV FILE_GUID
+  节点匹配，详见 ChFindOwnBootOption 的注释。
+**/
+// FV 驻留文件设备路径节点（MdePkg MEDIA 类型 0x04 / 子类型 0x04）。
+// 这里按原始字节解析，不依赖 EFI_FW_VOL_FILEPATH_DEVICE_PATH typedef，
+// 避免不同 Mu 树版本的结构名差异。
+#define CH_DP_TYPE_MEDIA       0x04u
+#define CH_DP_SUBTYPE_FVFILE   0x04u
+#define CH_DP_END_TYPE         0xFFu
+#define CH_DP_MIN_NODE_LEN     4u
+
+/**
+  从设备路径里取第一个 FV FILE_GUID（MEDIA/FW_VOL_FILE 节点）。
+  返回 TRUE = 找到；节点长度不足或遇 END/畸形长度则 FALSE（防死循环）。
+**/
+STATIC BOOLEAN ChPathGetFvGuid (IN CONST EFI_DEVICE_PATH_PROTOCOL *Path, OUT UINT8 *Guid)
+{
+  CONST UINT8 *p = (CONST UINT8 *)Path;
+  UINT8        Type, Sub;
+  UINT16       Len;
+
+  if (Path == NULL) {
+    return FALSE;
+  }
+  while (TRUE) {
+    Type = p[0];
+    Sub  = p[1];
+    Len  = (UINT16)(p[2] | ((UINT16)p[3] << 8));
+    if (Type == CH_DP_END_TYPE && Sub == CH_DP_END_TYPE) {
+      return FALSE;                       // 整条走完，没有 FV 文件节点
+    }
+    if (Len < CH_DP_MIN_NODE_LEN) {
+      return FALSE;                       // 畸形长度：立即停，绝不继续前移
+    }
+    if (Type == CH_DP_TYPE_MEDIA && Sub == CH_DP_SUBTYPE_FVFILE && Len >= 20) {
+      CopyMem (Guid, p + 4, 16);
+      return TRUE;
+    }
+    p += Len;
+  }
+}
+
+/**
+  自识别：找出启动本镜像的 Boot#### 条目，读 OptionalData 首字节 = 请求页 target。
+
+  2026-12-26 真机实测重写（原实现打印 "boot option or OptionalData invalid"
+  后拒绝，菜单路径整体失效）。原实现两处致命假设：
+    1. 只遍历 BootOrder —— 但 BootManagerMenuApp 枚举的是【所有】Boot#### 变量，
+       而本应用的条目是 CATEGORY_APP 动作条目、按设计不进默认启动序列，
+       于是「菜单能启动、这里找不到」是必然结果；
+    2. 整条 FilePath 逐字节相等 —— BDS 加载 FV 驻留应用后回写的
+       LoadedImage->FilePath 与 LoadOption 内的路径不保证字节一致
+       （节点裁剪/填充差异即致 CompareMem 失败）；且原循环在长度偶然相等时
+       直接 break，后续条目不再看。
+  改为：枚举全部 Boot####，按 FV FILE_GUID 节点匹配（该 GUID 与
+  Applications/CaiHongSetDefault/CaiHongSetDefault.inf 的 FILE_GUID 单一同源，
+  见 CombinedBoot.h 的 CH_COMBINED_SETDEFAULT_FILE_GUID），
+  OptionalData 首字节 '0'/'1' 判定保持不变。
 **/
 STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
 {
   EFI_STATUS                Status;
   EFI_LOADED_IMAGE_PROTOCOL *Img;
   EFI_DEVICE_PATH_PROTOCOL  *OwnPath;
-  UINTN                     OwnSize;
-  UINT8                     *Order = NULL;
-  UINTN                     OrderSize = 0;
-  UINTN                     i;
+  UINT8                     OwnGuid[16];
+  CHAR16                    Name[256];
+  UINTN                     NameSize;
+  EFI_GUID                  VarGuid;
+  UINTN                     VarSize;
+  UINT8                     *Data;
+  UINTN                     Scanned = 0;
+  UINTN                     GuidHits = 0;
   BOOLEAN                   Found = FALSE;
+  STATIC CONST EFI_GUID     mChSelfGuid = CH_COMBINED_SETDEFAULT_FILE_GUID;
+
+  *Target = 0xFF;
 
   Status = gBS->HandleProtocol (gImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Img);
   if (EFI_ERROR (Status) || Img->FilePath == NULL) {
+    Print (L"CH SetDefault: no LoadedImage FilePath (%r)\n", Status);
     return FALSE;
   }
   OwnPath = Img->FilePath;
-  OwnSize = GetDevicePathSize (OwnPath);
-
-  // BootOrder 尺寸
-  Status = gRT->GetVariable (L"BootOrder", &gEfiGlobalVariableGuid, NULL, &OrderSize, NULL);
-  if (Status != EFI_BUFFER_TOO_SMALL || OrderSize == 0 || (OrderSize & 1) != 0) {
+  if (!ChPathGetFvGuid (OwnPath, OwnGuid)) {
+    Print (L"CH SetDefault: own FilePath has no FV file node\n");
     return FALSE;
   }
-  Order = AllocatePool (OrderSize);
-  if (Order == NULL) {
-    return FALSE;
-  }
-  if (EFI_ERROR (gRT->GetVariable (L"BootOrder", &gEfiGlobalVariableGuid, NULL, &OrderSize, Order))) {
-    goto Done;
-  }
 
-  for (i = 0; i + 1 < OrderSize && !Found; i += 2) {
-    UINT16     Num = (UINT16)(Order[i] | (Order[i + 1] << 8));
-    CHAR16     VarName[16];
-    UINT8      *Data = NULL;
-    UINTN      DataSize = 0;
-    UINTN      DescBytes;
-    UINT16     FilePathListLength;
-    UINTN      OptOffset;
-    UINT8      *Opt;
-
-    UnicodeSPrint (VarName, sizeof (VarName), L"Boot%04x", Num);
-    Status = gRT->GetVariable (VarName, &gEfiGlobalVariableGuid, NULL, &DataSize, NULL);
-    if (Status != EFI_BUFFER_TOO_SMALL || DataSize < 6) {
-      continue;
+  // 枚举全部 Boot####（不看 BootOrder）
+  NameSize = sizeof (Name);
+  Name[0]  = 0;
+  while (TRUE) {
+    Status = gRT->GetNextVariableName (&NameSize, Name, &VarGuid);
+    if (Status == EFI_NOT_FOUND) {
+      break;
     }
-    Data = AllocatePool (DataSize);
+    if (EFI_ERROR (Status)) {
+      // 含 EFI_BUFFER_TOO_SMALL：不推进游标重试会原地死循环，宁可停。
+      // Boot#### 名固定 10 字符，256 字符缓冲不可能不够——真出错就是变量服务异常。
+      break;
+    }
+    if (CompareGuid (&VarGuid, &gEfiGlobalVariableGuid) || StrLen (Name) != 10 ||
+        StrnCmp (Name, L"Boot", 4) != 0) {
+      continue;                        // 只要 Boot####（4 位十六进制）
+    }
+
+    Scanned++;
+    VarSize = 0;
+    Status = gRT->GetVariable (Name, &gEfiGlobalVariableGuid, NULL, &VarSize, NULL);
+    if (Status != EFI_BUFFER_TOO_SMALL || VarSize < 46) {
+      continue;                        // 至少容纳头+描述+一个 FV 节点+1B 可选数据
+    }
+    Data = AllocatePool (VarSize);
     if (Data == NULL) {
       continue;
     }
-    if (EFI_ERROR (gRT->GetVariable (VarName, &gEfiGlobalVariableGuid, NULL, &DataSize, Data))) {
+    if (EFI_ERROR (gRT->GetVariable (Name, &gEfiGlobalVariableGuid, NULL, &VarSize, Data))) {
       FreePool (Data);
       continue;
     }
 
-    // EFI_LOAD_OPTION：Attributes(u32) FilePathListLength(u16) Description(UTF16,NUL) FilePath OptionalData
-    FilePathListLength = (UINT16)(Data[4] | (Data[5] << 8));
-    DescBytes = 0;
-    while (Data + 8 + DescBytes + 1 < Data + DataSize &&
-           (Data[8 + DescBytes] != 0 || Data[9 + DescBytes] != 0)) {
-      DescBytes += 2;
-    }
-    DescBytes += 2;   // 含 NUL
-    if (8 + DescBytes + FilePathListLength > DataSize) {
-      FreePool (Data);
-      continue;
-    }
-    OptOffset = 8 + DescBytes + FilePathListLength;
-    Opt       = Data + OptOffset;
+    // EFI_LOAD_OPTION：Attributes(u32) @0 / FilePathListLength(u16) @4 /
+    // Description(UTF-16 NUL) @8 / FilePath / OptionalData
+    {
+      UINT16 FilePathListLength = (UINT16)(Data[4] | (Data[5] << 8));
+      UINTN  DescBytes = 0;
+      UINTN  OptOffset;
+      UINT8  PathGuid[16];
 
-    if (FilePathListLength == OwnSize &&
-        CompareMem (Data + 8 + DescBytes, OwnPath, OwnSize) == 0) {
-      if (DataSize >= OptOffset + 1 && (Opt[0] == '0' || Opt[0] == '1')) {
-        *Target = (UINT8)(Opt[0] - '0');
-        Found = TRUE;
+      while (8 + DescBytes + 1 < VarSize &&
+             (Data[8 + DescBytes] != 0 || Data[8 + DescBytes + 1] != 0)) {
+        DescBytes += 2;
       }
+      DescBytes += 2;   // 含 NUL
+      if (8 + DescBytes + FilePathListLength > VarSize || FilePathListLength < 12) {
+        FreePool (Data);
+        continue;
+      }
+      if (!ChPathGetFvGuid ((EFI_DEVICE_PATH_PROTOCOL *)(Data + 8 + DescBytes), PathGuid)) {
+        FreePool (Data);
+        continue;
+      }
+      if (CompareMem (PathGuid, OwnGuid, 16) != 0) {
+        FreePool (Data);
+        continue;
+      }
+      GuidHits++;
+
+      OptOffset = 8 + DescBytes + FilePathListLength;
+      if (VarSize >= OptOffset + 1 && (Data[OptOffset] == '0' || Data[OptOffset] == '1')) {
+        *Target = (UINT8)(Data[OptOffset] - '0');
+        Found = TRUE;
+        FreePool (Data);
+        break;
+      }
+      Print (L"CH SetDefault: matched %s but OptionalData missing/invalid\n", Name);
       FreePool (Data);
-      break;
     }
-    FreePool (Data);
   }
 
-Done:
-  FreePool (Order);
+  if (!Found) {
+    Print (L"CH SetDefault: scanned %u Boot#### options, FV GUID hits %u\n",
+           (UINT32)Scanned, (UINT32)GuidHits);
+  }
   return Found;
 }
 

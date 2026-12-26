@@ -265,6 +265,12 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
     Print (L"CH SetDefault: own FilePath has no FV file node\n");
     return FALSE;
   }
+  // 交叉校验：自身 FV 文件 GUID 应等于 CombinedBoot.h 里的常量
+  // （该常量与 CaiHongSetDefault.inf 的 FILE_GUID 单一同源）。
+  // 不等只告警不拒——匹配仍按自身实际 GUID 走，避免常量漂移把功能整体打死。
+  if (CompareMem (OwnGuid, &mChSelfGuid, 16) != 0) {
+    Print (L"CH SetDefault: own FV GUID differs from header constant (inf drift?)\n");
+  }
 
   // 枚举全部 Boot####（不看 BootOrder）
   NameSize = sizeof (Name);

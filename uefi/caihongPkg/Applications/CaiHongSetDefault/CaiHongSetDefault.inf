@@ -56,6 +56,7 @@
   gEfiBlockIoProtocolGuid
   gEfiLoadedImageProtocolGuid
   gEfiDevicePathProtocolGuid
+  gEfiDriverBindingProtocolGuid        ## CONSUMES (补做 BDS 未做的存储栈连接)
 
 [Guids]
   gEfiGlobalVariableGuid

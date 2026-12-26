@@ -57,6 +57,7 @@
 
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/DriverBinding.h>
 #include <Protocol/LoadedImage.h>
 
 #include <Guid/GlobalVariable.h>
@@ -492,6 +493,49 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
 }
 
 /**
+  诊断/修复辅助：统计某协议当前有多少句柄。
+**/
+STATIC UINTN ChCountHandles (IN EFI_GUID *Protocol)
+{
+  EFI_HANDLE  *H = NULL;
+  UINTN       Count = 0;
+
+  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, Protocol, NULL, &Count, &H))) {
+    if (H != NULL) {
+      FreePool (H);
+    }
+    return Count;
+  }
+  return 0;
+}
+
+/**
+  本应用从 FV 直接加载，BDS 只会为【被启动项的设备路径】做 ConnectController；
+  动作条目指向 FV 文件，不触发 UFS 栈连接 → 真机实测 LocateHandleBuffer(BlockIo)
+  返回 Not Found（菜单里能看到 "Internal Storage" 只是因为那是 Boot#### 变量名）。
+  这里补一次显式连接：对所有带 DriverBinding 的句柄 ConnectController(RECURSIVE)，
+  等价于 BDS 的 ConnectAll。返回被连上的句柄数。
+**/
+STATIC UINTN ChConnectAll (VOID)
+{
+  EFI_HANDLE  *H = NULL;
+  UINTN       Count = 0;
+  UINTN       i;
+  UINTN       Connected = 0;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiDriverBindingProtocolGuid, NULL, &Count, &H))) {
+    return 0;
+  }
+  for (i = 0; i < Count; i++) {
+    if (!EFI_ERROR (gBS->ConnectController (H[i], NULL, NULL, TRUE))) {
+      Connected++;
+    }
+  }
+  FreePool (H);
+  return Connected;
+}
+
+/**
   GPT 自解析：遍历 BlockIo 句柄，磁盘头 "EFI PART" → 解析分区表，
   按名收集 boot_a/boot_b（UTF-16LE 名，36 字符槽）。
   不依赖 PartitionDxe 子句柄（其无分区名 API），磁盘句柄 raw 读写
@@ -511,6 +555,21 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
   UINTN      ReadFail = 0;      // LBA1 读失败（IoAlign/介质限制类）
   UINT32     FirstBs = 0, FirstN = 0, FirstEsz = 0;
   UINT64     FirstLast = 0;
+
+  // 存储栈可能尚未连接（见 ChConnectAll 注释）：先量一遍，缺了就补连接再量。
+  {
+    UINTN  PreBio = ChCountHandles (&gEfiBlockIoProtocolGuid);
+    UINTN  PreDb  = ChCountHandles (&gEfiDriverBindingProtocolGuid);
+
+    if (PreBio == 0) {
+      Print (L"CH SD: bio=0 db=%u -> connect\n", (UINT32)PreDb);
+      if (PreDb > 0) {
+        ChConnectAll ();
+      }
+      Print (L"CH SD: after connect bio=%u\n",
+             (UINT32)ChCountHandles (&gEfiBlockIoProtocolGuid));
+    }
+  }
 
   *PartCount = 0;
   ZeroMem (Parts, CH_SETDEFAULT_MAX_PARTS * sizeof (*Parts));

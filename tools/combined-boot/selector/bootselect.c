@@ -425,9 +425,17 @@ void selector_main(void)
 			restore_sp_and_jump(tbl, base + SHIM_KREL);
 		}
 		/* 进安卓：x0 必须【原样保留 ABL 交来的 DTB 地址】（arm64 boot 协议）；
-		 * v4.2 清零 x0 → 内核找不到 DTB 早死，屏停在 ABL 橙色警告（实测）。 */
-		__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr"
-				 :: "r"(x0) : "x0", "x1", "x2", "x3");
+		 * v4.2 清零 x0 → 内核找不到 DTB 早死，屏停在 ABL 橙色警告（实测）。
+		 *
+		 * x1-x6 全部清零（2026-12-26 本机实测定位）：booting.rst 要求 x1-x4
+		 * 必须为 0，x5/x6 为镜像物理/虚拟地址、未知即 0。此前只清 x1-x3，
+		 * 而 keys 件的 selector_main 含 SPMI 轮询/计数器等大量 C 代码，clang 会把
+		 * caller-saved 的 x4 当 scratch 用掉 → 内核 head.S 拿到非 0 x4 → 定屏。
+		 * 对照实证：同 target=0、同载荷，keys 件 2/2 挂死，nokeys 件（仅 br，
+		 * 不碰 x4）25 秒正常进安卓。restore_sp_and_jump 只用 x9，不破坏 x4-x6。 */
+		__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
+				 "mov x4, xzr\nmov x5, xzr\nmov x6, xzr"
+				 :: "r"(x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6");
 		restore_sp_and_jump(tbl, base + ANDROID_STEXT);
 	}
 #endif
@@ -437,9 +445,13 @@ void selector_main(void)
 		jump(base + SHIM_KREL);
 	}
 
-	/* 进原厂内核：x0 = ABL 交棒的原 DTB 指针（协议要求），x1-x3 = 0。 */
-	__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr"
-			 :: "r"(x0) : "x0", "x1", "x2", "x3");
+	/* 进原厂内核：x0 = ABL 交棒的原 DTB 指针（协议要求），x1-x6 = 0。
+	 * 与 keys 件同步补 x4-x6：booting.rst 要求 x1-x4 为 0，x5/x6 未知即 0。
+	 * 本路径此前"能活"只是因为 jump() 只有一条 br、恰好没碰 x4，
+	 * 依赖 ABL 留 0 不是协议保证，显式清零才是对的。 */
+	__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
+			 "mov x4, xzr\nmov x5, xzr\nmov x6, xzr"
+			 :: "r"(x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6");
 	jump(base + ANDROID_STEXT);
 
 	for (;;)

@@ -15,14 +15,26 @@
  *   - docs/forensics-2026-12-24-live.md §2（部署 boot_b 布局字节级破译）
  *   - docs/combined-boot-menu-plan.md（布局口径钉死记录）
  *
+ * ⚠ 本机 fork 基线更正（2026-12-26）：以下常量按**本机实际 boot** 重算，
+ *   与上游文档（ABC9118 设备那颗 boot_b）不同。请求页偏移随各自内核
+ *   image_size(span) 走，不是通用常数。
+ *   本机基线 = boot_a (/dev/block/sde13, 活动槽 _a)，sha256 ef33fe88…，
+ *   kernel_size 35,826,176 / code1 1470ADEE / span 0x23E0000。
+ *   数值取自 CI 产出的 layout（build-combined-boot 的
+ *   caihong-combined-*.json：request_page_sector 73480 / selector_file
+ *   0x23F1000 / shim_file 0x2401000 / fd_file 0x2401070 /
+ *   new_kernel_size 0x2802000），与选择器侧同源——CI 从同一 layout.json
+ *   动态注入 REQ/SEL/SHIM_KREL（build-combined-boot.yml L119-133），
+ *   本头必须跟着改并重跑 build-uefi，否则固件与选择器对不上。
+ *
  * 布局（boot 分区相对偏移）：
  *   0x0000000  v4 boot image 头（ANDROID! magic @0）
- *   0x0001000  kernel 数据起点（Image 头；code1 @ Image+0x08）
- *   0x23F1000  请求页 4 KiB（CHSB 协议，LBA 73608）
- *   0x2401000  选择器槽 64 KiB（v5 4272B）
- *   0x2411000  BootShim 112B
- *   0x2411070  产品 FD（4 MiB）
- *   0x2812000  kernel_size（合体尾部）
+ *   0x0001000  kernel 数据起点（Image 头；code1 @ Image+0x04）
+ *   0x23E1000  请求页 4 KiB（CHSB 协议，LBA 73480）
+ *   0x23F1000  选择器槽 64 KiB（v5 4272B）
+ *   0x2401000  BootShim 112B
+ *   0x2401070  产品 FD（4 MiB）
+ *   0x2802000  kernel_size（合体尾部）
  */
 
 #ifndef _CAIHONG_COMBINED_BOOT_H_
@@ -33,7 +45,7 @@
 // 选择器消费语义：magic 不符、全零、半写、垃圾值一律回落 Android（不变砖）。
 //
 #define CH_COMBINED_REQ_MAGIC       0x43485342u   // 'CHSB'
-#define CH_COMBINED_REQ_LBA         73608u        // 0x23F1000 / 0x200（分区相对）
+#define CH_COMBINED_REQ_LBA         73480u        // 0x23E1000 / 0x200（分区相对，本机 boot_a）
 #define CH_COMBINED_REQ_SIZE        0x1000u
 #define CH_COMBINED_TARGET_ANDROID  0u
 #define CH_COMBINED_TARGET_UEFI     1u
@@ -41,13 +53,15 @@
 
 // 合体镜像 kernel 段布局（分区相对）。
 #define CH_COMBINED_KERNEL_DATA_OFF 0x1000u       // v4 头后 kernel 数据起点
-#define CH_COMBINED_CODE1_OFF       0x08u         // arm64 Image 头 code1（8 字节域）
-#define CH_COMBINED_SELECTOR_KREL   0x2401000u    // 选择器槽（64 KiB）
-#define CH_COMBINED_SHIM_KREL       0x2411000u    // BootShim（112B）
-#define CH_COMBINED_FD_KREL         0x2411070u    // 产品 FD（4 MiB）
-#define CH_COMBINED_KERNEL_SIZE     0x2812000u    // kernel_size（合体尾部）
-#define CH_COMBINED_ZONE_BASE       0x2400000u    // 合体布局区 [base, kernel_size)
-// 原厂 code1 目标 = stext +0x1C3AFC4（落合体区外——门控判别依据）。
+#define CH_COMBINED_CODE1_OFF       0x04u         // arm64 Image 头 code1（4 字节 B/BL，@+0x04；
+                                                  //  +0x00 是 code0 = "MZ"，+0x08 是 text_offset）
+#define CH_COMBINED_SELECTOR_KREL   0x23F1000u    // 选择器槽（64 KiB）
+#define CH_COMBINED_SHIM_KREL       0x2401000u    // BootShim（112B）
+#define CH_COMBINED_FD_KREL         0x2401070u    // 产品 FD（4 MiB）
+#define CH_COMBINED_KERNEL_SIZE     0x2802000u    // kernel_size（合体尾部）
+#define CH_COMBINED_ZONE_BASE       0x23F0000u    // 合体布局区 [base, kernel_size)
+// 本机原厂 code1 = 1470ADEE → 跳转目标 0x1C2C7C0（落合体区外——门控判别依据）；
+// 合体件 code1 由 CI 改写为跳选择器槽 → 目标 0x23F1004（落区内）。
 
 // 门控用 magic。
 #define CH_COMBINED_BOOT_MAGIC      "ANDROID!"    // boot image 头 magic（分区 LBA 0）

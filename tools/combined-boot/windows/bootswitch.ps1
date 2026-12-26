@@ -1,6 +1,7 @@
 ﻿# bootswitch.ps1 — caihong Windows 侧系统切换器 (M2)
 #
-# 原理: 合体 boot 镜像里有一页 4KiB 请求页 (分区偏移 0x23F1000)，
+# 原理: 合体 boot 镜像里有一页 4KiB 请求页 (分区偏移 0x23E1000，本机 boot_a 基线；
+#   上游文档的 0x23F1000 是 ABC9118 那颗 boot 的值，随内核 image_size 走，不可照抄)，
 #   u32 magic='CHSB'(0x43485342), u32 target, u32 ~target, u32 seq。
 #   target=0 -> 选择器跳原厂内核进 Android; target=1 -> BootShim -> UEFI。
 # 本脚本从 Windows 内直接裸写该页 (UFS LUN 在 Windows 下是 SCSI PhysicalDrive，
@@ -33,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 
 # ---- 常量 (与 CI 产物/选择器逐字节一致) ----
 $KernelDataOff = 0x1000        # v4 boot 镜像: kernel 数据起点 (分区相对)
-$ReqOff        = 0x23F1000     # 请求页绝对分区偏移 = KernelDataOff + 0x23F0000
+$ReqOff        = 0x23E1000     # 请求页绝对分区偏移 = KernelDataOff + 0x23E0000（本机 boot_a 基线）
 $ReqSize       = 0x1000
 $ReqMagic      = 0x43485342    # 'CHSB'
 $Android       = 0

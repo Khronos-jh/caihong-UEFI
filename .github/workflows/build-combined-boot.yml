@@ -3,7 +3,8 @@ name: build-combined-boot
 # 合体 BOOT：原厂 Android 内核（一字节不改）+ 请求页 + 选择器 + Mu BootShim + 我们的 FD，
 # 全部落在原厂 boot 分区镜像的零填充区，只放大 boot 头的 kernel_size。
 # 刷这一次之后，切系统不再需要电脑：默认项就是 boot 分区里那 4 KiB 请求页
-# （文件偏移 0x23F1000 = 扇区 73608，2026-12-23 实测 Android 裸写可用且可无痕还原）。
+# （文件偏移随各自 boot 内核 image_size 走：本机 boot_a 基线 = 0x23E1000 = 扇区 73480；
+#  上游原记录 0x23F1000 / 扇区 73608 是 ABC9118 那颗 boot 的值。2026-12-23 实测 Android 裸写可用且可无痕还原）。
 #
 # 原厂 boot 以 xz（9.87 MiB）入库，绕开 GitHub 单文件 100 MiB 限制；
 # 192 MiB 产物只走 artifact，不入库。
@@ -200,7 +201,7 @@ jobs:
             echo "- 原厂基线 sha256：\`$(sha256sum work/boot_b_stock.img | cut -d' ' -f1)\`"
             echo "- UEFI 来源：build-uefi run \`$UEFI_RUN_ID\`"
             echo "- default_system 输入：\`${{ github.event.inputs.default_system }}\`（仅记录；android/uefi 两变体均产出）"
-            echo "- 请求页：boot 分区文件偏移 \`0x23F1000\`（扇区 \`73608\`，4 KiB）"
+            echo "- 请求页：boot 分区文件偏移 \`$(printf '0x%X' $(( ${REQ_KREL:-0} + 0x1000 )))\`（扇区 \`$(( (${REQ_KREL:-0} + 0x1000) / 512 ))\`，4 KiB）——固件头 CombinedBoot.h 的 CH_COMBINED_REQ_LBA 必须与之一致"
             echo ""
             echo '| 变体 | code1 行为 | 用途 |'
             echo '|---|---|---|'

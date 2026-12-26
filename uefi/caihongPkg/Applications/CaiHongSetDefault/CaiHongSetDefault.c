@@ -20,14 +20,15 @@
     3. 逐分区三重门控 + 写页 + 回读：
        Gate D 尺寸：分区 ≥ CH_COMBINED_KERNEL_SIZE + 页；
        Gate A 头：分区 LBA 0 == "ANDROID!"；
-       Gate B 合体特征：code1（Image+0x08）为 B/BL 且跳转目标
-         落合体布局区 [0x2400000, kernel_size)——原厂 code1 目标
-         stext +0x1C3AFC4 落区外，判别原厂/合体；
+       Gate B 合体特征：code1（Image+0x04，arm64 头 code0=MZ @+0x00 /
+         text_offset @+0x08）为 B/BL 且跳转目标
+         落合体布局区 [0x23F0000, kernel_size)——本机原厂 code1 目标
+         0x1C2C7C0 落区外，判别原厂/合体；
        Gate C 页：CHSB magic + target/~target 自洽 → 可写；
          或全零 + Gate B 通过（合体未初始化页）→ 可写；
          其他（垃圾/半写/原厂 ramdisk 字节）→ 拒绝该分区；
        写：magic/target/~target/seq++（bootswitch.ps1 同款），
-         只写 4 KiB（扇区 73608 起），RMW 按 BlockIo 块粒度；
+         只写 4 KiB（扇区 73480 起），RMW 按 BlockIo 块粒度；
        校验：回读逐字节比对。
     4. 收尾：全部找到的分区都写验证通过 → Print + 3s + 暖重置
        （走原厂 ABL 路径，选择器消费新页）；任一拒绝/失败/零写入
@@ -413,7 +414,8 @@ STATIC EFI_STATUS ChWriteRequestPage (IN CH_BOOT_PART *Part, IN UINT8 Target)
       return EFI_UNSUPPORTED;
     }
     Off = (INT32)((W & 0x03FFFFFFu) << 2);   // imm26<<2，符号扩展经 INT32
-    TargetRel = (UINT64)((INT64)0x100C + Off);   // PC = code1 地址 + 4
+    // PC = code1 指令自身的分区地址 + 4（= 0x1008）。经派生避免与宏漂移。
+    TargetRel = (UINT64)((INT64)(CH_COMBINED_KERNEL_DATA_OFF + CH_COMBINED_CODE1_OFF + 4u) + Off);
     if (TargetRel < CH_COMBINED_ZONE_BASE || TargetRel >= CH_COMBINED_KERNEL_SIZE) {
       Print (L"CH SetDefault: %s code1 target 0x%lx outside combined zone - skipped\n", Part->Name, (UINT64)TargetRel);
       return EFI_UNSUPPORTED;

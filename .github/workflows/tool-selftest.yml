@@ -35,9 +35,14 @@ jobs:
 
       - name: Install toolchain (Ubuntu official sources)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc python3 gcc-aarch64-linux-gnu file
+          sudo apt-get update -qq
+          # libc6-dev-arm64-cross / linux-libc-dev-arm64-cross 必装：只装
+          # gcc-aarch64-linux-gnu 会缺 sysroot 头，交叉编译在
+          # /usr/include/features-time64.h 处报 bits/wordsize.h not found
+          # （run 51935831938 实证；包清单照抄 build-windows-image 已跑通的那套）。
+          sudo apt-get install -y -qq --no-install-recommends \
+            gcc python3 file \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross
 
       - name: Build x86-64 gptwrite
         run: |
@@ -51,7 +56,11 @@ jobs:
         run: |
           aarch64-linux-gnu-gcc -static -O2 -s -o out/device-tools/gptwrite \
             scripts/winbuild/gptwrite.c
+          # 设备零依赖静态件守卫（同 build-windows-image 口径：ldd 对交叉件
+          # 无法执行加载器探针，只能看 file 输出）
           file out/device-tools/gptwrite
+          file out/device-tools/gptwrite | grep -q "statically linked" \
+            || { echo "::error::arm64 gptwrite is not statically linked"; exit 1; }
 
       - name: Upload device tool
         uses: actions/upload-artifact@v4

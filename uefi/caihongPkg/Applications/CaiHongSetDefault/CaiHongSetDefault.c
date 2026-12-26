@@ -70,6 +70,8 @@ typedef struct {
   EFI_HANDLE DiskHandle;
   UINT64     FirstLBA;
   UINT64     LastLBA;
+  UINT32     BlockSize;   // 该盘 Media->BlockSize（caihong UFS LUN = 4096）。
+                          // GPT 的 LBA 一律以此为单位，乘 512 会把地址算小 8 倍。
   CHAR16     Name[8];
 } CH_BOOT_PART;
 
@@ -88,8 +90,13 @@ STATIC UINT64 ChReadU64Le (IN CONST UINT8 *p)
 }
 
 /**
-  块粒度字节读写（BlockIo LBA = Media->BlockSize 单位；本应用所有
-  偏移按 512B 语义，经包含块读取 + 切片拷贝兼容任意 BlockSize；
+  块粒度字节读写（BlockIo LBA = Media->BlockSize 单位；本函数接受【字节】
+  偏移，内部按 BlockSize 换算并做包含块读取 + 切片拷贝，兼容任意 BlockSize。
+  ⚠ 调用方传入的字节偏移里，凡由 GPT LBA 派生者必须乘 Media->BlockSize，
+  不是乘 512 —— caihong 的 UFS LUN 是 4Kn，乘 512 会把地址算小 8 倍，
+  导致 GPT 头找不到、Gate D 尺寸误判、门控全拒（2026-12-26 真机实测）。
+  唯一例外：CH_COMBINED_REQ_LBA 是 boot 镜像文件内的 512B 扇区号（CI layout
+  导出），×512 得分区内字节偏移，与 GPT 的 LBA 单位无关，【不要】改成 BlockSize。）
   写 = 读改全块 + 写回）。
 **/
 STATIC EFI_STATUS ChReadBytes (
@@ -286,7 +293,7 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
     EFI_BLOCK_IO_PROTOCOL *Blk;
     UINT8                 Hdr[512];
     UINT64                EntryLBA;
-    UINT32                NumEntries, EntrySize;
+    UINT32                NumEntries, EntrySize, SB;
     UINT8                 *Entries;
 
     Status = gBS->HandleProtocol (Handles[i], &gEfiBlockIoProtocolGuid, (VOID **)&Blk);
@@ -294,11 +301,16 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
       continue;
     }
 
-    // GPT 头签名（LBA1=偏移 512）。audit BUG-1：旧实现还要求 LBA0（偏移 0）==
-    // "EFI PART"——标准 GPT 布局 LBA0=保护性 MBR，两道检查互斥 → 永远零分区 →
-    // 本应用动作条目全死（安全失败不变砖）。修复=删 LBA0 检查，单查 LBA1 即正确
-    // 过滤（整盘 GPT 句柄通过；PartitionDxe 子句柄 LBA1=FS BPB ≠ "EFI PART" 被滤）。
-    if (EFI_ERROR (ChReadBytes (Blk, 512, sizeof (Hdr), Hdr))) {
+    SB = Blk->Media->BlockSize;
+    if (SB == 0 || (SB % 512) != 0) {
+      continue;   // 非扇区倍数：本应用的字节偏移算术不适用
+    }
+
+    // GPT 头签名（LBA1 = 字节偏移 Media->BlockSize）。旧实现硬编码偏移 512：
+    // 在 4Kn 的 caihong UFS LUN 上，512 落在 LBA0（保护性 MBR）内部，签名永远
+    // 不匹配 → 所有整盘句柄被 continue 跳过 → 零分区 → 动作条目全死。
+    // audit BUG-1 的另一半（要求 LBA0 == "EFI PART"）已删，见下。
+    if (EFI_ERROR (ChReadBytes (Blk, (UINT64)SB, sizeof (Hdr), Hdr))) {
       continue;
     }
     if (CompareMem (Hdr, CH_COMBINED_GPT_SIGNATURE, 8) != 0) {
@@ -318,7 +330,7 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
     if (Entries == NULL) {
       continue;
     }
-    if (EFI_ERROR (ChReadBytes (Blk, EntryLBA * 512, (UINTN)NumEntries * 128, Entries))) {
+    if (EFI_ERROR (ChReadBytes (Blk, EntryLBA * (UINT64)SB, (UINTN)NumEntries * 128, Entries))) {
       FreePool (Entries);
       continue;
     }
@@ -354,6 +366,7 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
         P->DiskHandle = Handles[i];
         P->FirstLBA   = ChReadU64Le (Ent + 32);
         P->LastLBA    = ChReadU64Le (Ent + 40);
+        P->BlockSize  = SB;   // GPT LBA 单位随盘带下去，供门控/读写换算
         CopyMem (P->Name, Tmp, 7 * 2);   // 6 字符 + NUL（Parts 已零初始化）
         (*PartCount)++;
       }
@@ -382,10 +395,21 @@ STATIC EFI_STATUS ChWriteRequestPage (IN CH_BOOT_PART *Part, IN UINT8 Target)
   UINT8  Code1[4];
   INT32  Off;
   UINT64 TargetRel;
+  UINT64 Base;
   UINT8  Sig[8];
 
+  // 分区起始【字节】偏移 = GPT FirstLBA × Media->BlockSize。
+  // caihong UFS LUN 是 4Kn：旧实现用 ×512，地址被算小 8 倍 → Gate A 找不到
+  // "ANDROID!"、Gate B 读到错位字节、Gate D 把 192 MiB 分区误判成 24 MiB。
+  // 注意 REQ_LBA ×512 是【另一回事】：它是 boot 镜像文件内的字节偏移
+  // （CI layout 的 512B 扇区号），与 GPT LBA 单位无关，保持 ×512 不动。
+  if (Part->BlockSize == 0) {
+    return EFI_UNSUPPORTED;
+  }
+  Base = Part->FirstLBA * (UINT64)Part->BlockSize;
+
   // Gate D 尺寸
-  if ((Part->LastLBA - Part->FirstLBA + 1) * 512 <
+  if ((Part->LastLBA - Part->FirstLBA + 1) * (UINT64)Part->BlockSize <
       (UINT64)CH_COMBINED_KERNEL_SIZE + CH_COMBINED_REQ_SIZE) {
     Print (L"CH SetDefault: %s too small for combined image - skipped\n", Part->Name);
     return EFI_UNSUPPORTED;
@@ -397,14 +421,14 @@ STATIC EFI_STATUS ChWriteRequestPage (IN CH_BOOT_PART *Part, IN UINT8 Target)
   }
 
   // Gate A：boot image 头 magic
-  if (EFI_ERROR (ChReadBytes (Blk, Part->FirstLBA * 512, 8, Sig)) ||
+  if (EFI_ERROR (ChReadBytes (Blk, Base, 8, Sig)) ||
       CompareMem (Sig, CH_COMBINED_BOOT_MAGIC, 8) != 0) {
     Print (L"CH SetDefault: %s not a boot image (ANDROID! missing) - skipped\n", Part->Name);
     return EFI_UNSUPPORTED;
   }
 
   // Gate B：code1 = B/BL 且目标落合体布局区（原厂 code1 → stext 落区外）
-  if (EFI_ERROR (ChReadBytes (Blk, Part->FirstLBA * 512 + CH_COMBINED_KERNEL_DATA_OFF + CH_COMBINED_CODE1_OFF, 4, Code1))) {
+  if (EFI_ERROR (ChReadBytes (Blk, Base + CH_COMBINED_KERNEL_DATA_OFF + CH_COMBINED_CODE1_OFF, 4, Code1))) {
     return EFI_DEVICE_ERROR;
   }
   {
@@ -423,7 +447,7 @@ STATIC EFI_STATUS ChWriteRequestPage (IN CH_BOOT_PART *Part, IN UINT8 Target)
   }
 
   // Gate C：请求页现状
-  if (EFI_ERROR (ChReadBytes (Blk, Part->FirstLBA * 512 + (UINT64)CH_COMBINED_REQ_LBA * 512,
+  if (EFI_ERROR (ChReadBytes (Blk, Base + (UINT64)CH_COMBINED_REQ_LBA * 512,
                               CH_COMBINED_REQ_SIZE, Page))) {
     return EFI_DEVICE_ERROR;
   }
@@ -461,13 +485,13 @@ STATIC EFI_STATUS ChWriteRequestPage (IN CH_BOOT_PART *Part, IN UINT8 Target)
   }
 
   // 写（只动 4 KiB）+ 回读校验
-  Status = ChWriteBytes (Blk, Part->FirstLBA * 512 + (UINT64)CH_COMBINED_REQ_LBA * 512,
+  Status = ChWriteBytes (Blk, Base + (UINT64)CH_COMBINED_REQ_LBA * 512,
                          CH_COMBINED_REQ_SIZE, NewPage);
   if (EFI_ERROR (Status)) {
     Print (L"CH SetDefault: %s write failed %r\n", Part->Name, Status);
     return Status;
   }
-  if (EFI_ERROR (ChReadBytes (Blk, Part->FirstLBA * 512 + (UINT64)CH_COMBINED_REQ_LBA * 512,
+  if (EFI_ERROR (ChReadBytes (Blk, Base + (UINT64)CH_COMBINED_REQ_LBA * 512,
                               CH_COMBINED_REQ_SIZE, Verify))) {
     Print (L"CH SetDefault: %s readback failed\n", Part->Name);
     return EFI_DEVICE_ERROR;

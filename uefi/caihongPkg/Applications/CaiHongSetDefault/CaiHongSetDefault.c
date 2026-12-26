@@ -283,7 +283,7 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
   EFI_STATUS                Status;
   EFI_LOADED_IMAGE_PROTOCOL *Img;
   EFI_DEVICE_PATH_PROTOCOL  *OwnPath;
-  UINT8                     OwnGuid[16];
+  EFI_GUID                  OwnGuidG;   // 结构体而非 UINT8[]：保证 %g 打印时对齐
   CHAR16                    Name[256];
   UINTN                     NameSize;
   EFI_GUID                  VarGuid;
@@ -304,14 +304,16 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
   }
   OwnPath = Img->FilePath;
   ChDumpPath (L"CH SetDefault: own path", OwnPath, 8);
-  if (!ChPathGetFvGuid (OwnPath, OwnGuid)) {
+  if (!ChPathGetFvGuid (OwnPath, (UINT8 *)&OwnGuidG)) {
     Print (L"CH SetDefault: own FilePath has no FV file node (subtype 04/06)\n");
     return FALSE;
   }
+  // 明文打印自身 FV 文件 GUID：若下轮仍 guidHits=0，直接和 .inf 的 FILE_GUID 对字面
+  Print (L"CH SetDefault: own FV GUID %g\n", &OwnGuidG);
   // 交叉校验：自身 FV 文件 GUID 应等于 CombinedBoot.h 里的常量
   // （该常量与 CaiHongSetDefault.inf 的 FILE_GUID 单一同源）。
   // 不等只告警不拒——匹配仍按自身实际 GUID 走，避免常量漂移把功能整体打死。
-  if (CompareMem (OwnGuid, &mChSelfGuid, 16) != 0) {
+  if (CompareMem (&OwnGuidG, &mChSelfGuid, 16) != 0) {
     Print (L"CH SetDefault: own FV GUID differs from header constant (inf drift?)\n");
   }
 
@@ -328,10 +330,11 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
       // Boot#### 名固定 10 字符，256 字符缓冲不可能不够——真出错就是变量服务异常。
       break;
     }
-    // Boot#### = "Boot" + 4 位十六进制 = 【8】个字符（不是 10）。
-    // 上一版误写 StrLen != 10 把所有条目全滤掉（真机 scanned 0）。
-    // 必须再校验后 4 位是十六进制，否则 BootNext（同样 8 字符）会混进来。
-    if (CompareGuid (&VarGuid, &gEfiGlobalVariableGuid) || StrLen (Name) != 8 ||
+    // ⚠ CompareGuid() 返回 TRUE 表示【相等】—— 上一版漏了取反，
+    // 等于把所有全局变量（Boot#### 全在此命名空间下）跳过 → scanned 0。
+    // Boot#### = "Boot" + 4 位十六进制 = 8 个字符（不是 10）。
+    // 后 4 位必须逐个校验十六进制，否则 BootNext（同样 8 字符）会混进来。
+    if (!CompareGuid (&VarGuid, &gEfiGlobalVariableGuid) || StrLen (Name) != 8 ||
         StrnCmp (Name, L"Boot", 4) != 0) {
       continue;
     }
@@ -387,7 +390,7 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
         continue;
       }
       NodeHits++;                       // 该条目有 FV 文件节点（形状对，可能 GUID 不同）
-      if (CompareMem (PathGuid, OwnGuid, 16) != 0) {
+      if (CompareMem (PathGuid, &OwnGuidG, 16) != 0) {
         FreePool (Data);
         continue;
       }

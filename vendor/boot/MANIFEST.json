@@ -1,19 +1,22 @@
 {
   "kind": "caihong-stock-boot-partition-dump",
-  "captured_utc": "2026-12-23T06:20:00Z",
-  "device": "caihong (OnePlus Pad Pro / SM8650, codename caihong, OPD2404)",
-  "source_partition": "boot_b -> /dev/block/sde48 (UFS LUN, by-name symlink)",
-  "capture_cmd": "adb shell su -c 'dd if=/dev/block/sde48 of=/data/local/tmp/boot_b_stock.img bs=8M'",
-  "identical_slots": true,
-  "slot_note": "boot_a (/dev/block/sde13) 与 boot_b sha256 完全一致，当前活动槽位 _b",
+  "captured_utc": "2026-12-26T06:40:00Z",
+  "device": "caihong (OnePlus Pad Pro / SM8650, codename caihong, OPD2404, serial fbb79182)",
+  "source_partition": "boot_a -> /dev/block/sde13 (UFS LUN, 当前活动槽位 _a)",
+  "capture_cmd": "adb shell su -c 'dd if=/dev/block/sde13 of=/data/local/tmp/boot_a_stock.img bs=8M'",
+  "identical_slots": false,
+  "slot_note": "本机两槽不一致：boot_a(sde13)=运行内核 6.1.118-android14-11-o-g2b8edc801b38，boot_b(sde48)=旧固件遗留 6.1.75；合体 boot 按用户要求刷回 boot_a（活动槽）。此前维护者机基线为 boot_b 且 identical_slots=true，仅适用于那台机器——boot 布局常量与内核一一对应，跨机/跨槽必须重 dump 重算，见 Q8。",
+  "baseline_replaced_utc": "2026-12-26",
+  "baseline_replaced_reason": "原基线为维护者机 boot_b（sha e4890b8e…，kernel_size 35899904，code1 1470EBF0），与本机 boot_a（sha ef33fe88…，kernel_size 35826176，code1 1470ADEE）完全不同；合体布局必须由本机 boot 重算，故整体换基线。",
   "files": {
     "boot_b_stock.img.xz": {
-      "compressed_bytes": 10352776,
-      "sha256_compressed": "8880003df4b2feeb8584d20cc0a3c409e49384df13585d0b2394965b5a1d2093",
+      "note": "文件名沿用 CI 引用路径不变，内容实为本机 boot_a（sde13）原厂 dump。",
+      "compressed_bytes": 10337132,
+      "sha256_compressed": "305b05799c5302689ffa4f298c9c4268063c7cc53154d39bfe04031b4b87d3f4",
       "format": "xz",
       "decompressed_bytes": 201326592,
-      "sha256_decompressed": "e4890b8e56832c75a9a6f8d583c8dbb3d120464a9e725aa4bd15afc412ee0ee9",
-      "compressor": "python lzma FORMAT_XZ preset 9e (等价 xz -9e)"
+      "sha256_decompressed": "ef33fe88539915d0a589f76625bcb6f012589d7839a4b0e69a344799bc9c84bd",
+      "compressor": "7z a -txz -mx9 (Windows System32 7z)；已本机 xz 解压回验 sha 一致"
     }
   },
   "layout_verified": {
@@ -21,33 +24,33 @@
     "header_version": 4,
     "header_size": 1584,
     "kernel_section_file": 4096,
-    "kernel_size": 35899904,
+    "kernel_size": 35826176,
     "kernel_is_raw_arm64_image": true,
-    "image_code1_word": "1470EBF0",
-    "image_stext_krel": 29601732,
+    "image_code1_word": "1470ADEE",
+    "image_stext_krel": 29538236,
     "image_text_offset": 0,
-    "image_size_span": 37683200,
+    "image_size_span": 37617664,
     "avb_footer": "AVBf v1.0 at last 64 bytes",
-    "avb_vbmeta_blob_file": 35905536,
+    "avb_vbmeta_blob_file": 35831808,
     "avb_vbmeta_blob_size": 2496,
-    "zero_fill_from": 37687296,
-    "zero_fill_bytes": 163639232,
-    "zero_fill_note": "0x223E9C0 之后至末尾 AVBf 之前共 156 MiB 实测全零，载荷落此区"
+    "zero_fill_from": 37621760,
+    "zero_fill_bytes": 163704768,
+    "zero_fill_note": "0x23E1000 之后至末尾 AVBf 之前实测全零，载荷落此区"
   },
   "combined_payload_layout": {
-    "request_page_file": 37687296,
-    "request_page_sector": 73608,
-    "selector_slot_file": 37752832,
-    "bootshim_file": 37818368,
-    "fd_file": 37818480,
+    "request_page_file": 37621760,
+    "request_page_sector": 73480,
+    "selector_slot_file": 37687296,
+    "bootshim_file": 37752832,
+    "fd_file": 37752944,
     "fd_bytes": 4194304,
-    "resulting_kernel_size": 42016768,
-    "note": "span 之后依次：请求页 4KiB / 选择器槽 64KiB / BootShim 112B / 原始 FD 4MiB"
+    "resulting_kernel_size": 41951232,
+    "note": "span 之后依次：请求页 4KiB / 选择器槽 64KiB / BootShim 112B / 原始 FD 4MiB；与 CI layout.json 实测一致（2026-12-26 boot_a）"
   },
   "writability": {
     "boot_partition_writable_from_android": true,
-    "test": "2026-12-23 写 4KiB 0xA9 图案到 0x23F1000，drop_caches 后读回一致；还原零后整分区 sha256 与本清单 sha256_decompressed 相同",
-    "conclusion": "免电脑改默认项可行（rooted dd / Windows 裸写 / UEFI UFS 写均可），此前『boot LUN 写入被静默丢弃』结论作废"
+    "test": "维护者机 2026-12-23 曾验证裸写 4KiB 可回读；本机 2026-12-26 仅完成 dump 与 sha 复验，裸写复验未做",
+    "conclusion": "免电脑改默认项在维护者机可行；本机待请求页机制首次实刷时复验"
   },
-  "integrity_policy": "本文件是原厂基线。任何工具不得覆盖本 xz；派生镜像一律另存文件名并在 CI 重新校验本 sha256。"
+  "integrity_policy": "本文件是当前提交所指向机器的原厂基线。任何工具不得覆盖本 xz；派生镜像一律另存文件名并在 CI 重新校验本 sha256。跨机复用本仓库前必须整体换基线（见 baseline_replaced_reason）。"
 }

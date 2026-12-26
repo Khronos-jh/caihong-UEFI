@@ -219,15 +219,15 @@ STATIC VOID ChDumpPath (IN CONST CHAR16 *Tag, IN CONST EFI_DEVICE_PATH_PROTOCOL 
       Print (L" [bad len %02x at node %u]\n", Len, (UINT32)n);
       return;
     }
-    Print (L " %02x/%02x/%04x", Type, Sub, Len);
+    Print (L" %02x/%02x/%04x", Type, Sub, Len);
     n++;
     if (Type == CH_DP_END_TYPE && Sub == CH_DP_END_TYPE) {
-      Print (L " (END)\n");
+      Print (L" (END)\n");
       return;
     }
     p += Len;
   }
-  Print (L " ...(truncated)\n");
+  Print (L" ...(truncated)\n");
 }
 
 /**

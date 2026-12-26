@@ -20,7 +20,7 @@
 ## 2. 如何阅读本仓库
 
 1. 先读 `docs/PROJECT-STATE.md` §0（HEAD/CI/阶段快照）与 §4.3（当前前沿）——进度交接层。
-2. `docs/README.md`（Diátaxis 索引）按主题找文档；`docs/ci.md` 看 6 个 workflow 的触发/产物/依赖与政策。
+2. `docs/README.md`（Diátaxis 索引）按主题找文档；`docs/ci.md` 看 7 个 workflow 的触发/产物/依赖与政策。
 3. 证据事实源在私有仓 caihong-info 的 `evidence/` 编号链（只追加不重排）；本仓 docs 引用均带 `evidence/NN-` 前缀。
 4. 设备基线：`docs/hardware-baseline.md` + info 仓 `DEVICE-BASELINE.md`。
 

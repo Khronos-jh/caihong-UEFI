@@ -6,7 +6,9 @@ the x86 gptwrite binary through: --info / --backup / rename / --apply
 --dry-run (zero writes) / --apply --force / independent python CRC
 re-verification / --remove / --restore byte-identical round-trip / guard
 refusals. Also unit-tests common.build_partition_layout (integer GB math)
-and parse_gb_int.
+and parse_gb_int. Runs the whole sequence twice: 128-entry fixture (upstream
+device) and 32-entry fixture (caihong stock GPT — regression guard for the
+geometry check that used to refuse it outright).
 
 Usage:
     python3 gptwrite_selftest.py <gptwrite-binary> [--keep-temp]
@@ -36,15 +38,17 @@ def crc32(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def make_gpt_fixtures(path: str, userdata_last: int):
-    """Craft a protective-MBR + GPT file fixture (esp/windows/userdata)."""
+def make_gpt_fixtures(path: str, userdata_last: int, nentries: int = 128):
+    """Craft a protective-MBR + GPT file fixture (esp/windows/userdata).
+
+    nentries 默认 128（上游设备布局）；本机 caihong 出厂表是 32 项，
+    phase_32_entries() 用同一套构造函数换几何跑全流程。"""
     img = bytearray(DISK_LBAS * SECTOR)
     mbr = bytearray(SECTOR)
     mbr[446 + 4] = 0xEE
     mbr[510] = 0x55
     mbr[511] = 0xAA
     img[0:SECTOR] = mbr
-    nentries = 128
     entry_size = 128
     entry_lba = 2
     entry_lbas = (nentries * entry_size + SECTOR - 1) // SECTOR
@@ -170,6 +174,66 @@ def verify_crcs(path):
     return True
 
 
+def phase_32_entries(binary, tmp):
+    """回归守卫：本机（一加平板 Pro / caihong）出厂 GPT 是 32 项 × 128 B。
+
+    放宽前 --info 就会 fail("non-standard GPT geometry (entries=32 …)")，
+    所以这条 phase 是那个 bug 的永久守卫：32 项必须把
+    info / backup / dry-run(零写入) / apply / 备用表搬迁 / restore 全跑通，
+    且备用项数组落在 last_lba - 1（32×128=4096 B → entry_lbas=1）。"""
+    print("== fixture: 32-entry GPT (caihong stock geometry) ==")
+    disk = os.path.join(tmp, "disk32.img")
+    ud_last = 60000
+    make_gpt_fixtures(disk, ud_last, nentries=32)
+
+    out = run(binary, "--info", disk)
+    info = parse_info(out)
+    assert info["sector_bytes"] == "4096", info
+    assert "entry:name=userdata" in info, info
+    print("--info OK on a 32-entry table (regression: used to be refused)")
+
+    run(binary, "--backup", disk, os.path.join(tmp, "h32.bin"), os.path.join(tmp, "t32.bin"))
+    at_backup = open(disk, "rb").read()
+
+    for a, b in (("esp", "esp-legacy"), ("windows", "windows-legacy")):
+        assert "rename OK" in run(binary, "--rename", disk, a, b, "--force")
+    verify_crcs(disk)
+
+    before = open(disk, "rb").read()
+    out = run(binary, "--apply", disk, "--shrink", "userdata", "40191",
+              "--add", "esp", "esp", str(8 * 1024 * 1024),
+              "--add", "windows", "msdata", str(16 * 1024 * 1024), "--dry-run")
+    assert "DRY RUN OK" in out, out
+    assert open(disk, "rb").read() == before, "dry-run must not write (32-entry)"
+    print("--apply --dry-run OK (zero writes on 32-entry table)")
+
+    out = run(binary, "--apply", disk, "--shrink", "userdata", "40191",
+              "--add", "esp", "esp", str(8 * 1024 * 1024),
+              "--add", "windows", "msdata", str(16 * 1024 * 1024), "--force")
+    assert "apply OK" in out, out
+    verify_crcs(disk)
+
+    with open(disk, "rb") as f:
+        img = f.read()
+    last = len(img) // SECTOR - 1
+    bkh = img[last * SECTOR:last * SECTOR + 92]
+    assert bkh[0:8] == b"EFI PART", "backup header sig"
+    bk_lba = struct.unpack_from("<Q", bkh, 72)[0]
+    assert bk_lba == last - 1, (bk_lba, last)
+    assert struct.unpack_from("<I", bkh, 80)[0] == 32, "backup nentries"
+    print(f"backup entries relocated to LBA {bk_lba} (= last_lba - entry_lbas, entry_lbas=1) OK")
+
+    info2 = parse_info(run(binary, "--info", disk))
+    assert int(info2["entry:name=esp"]["first_lba"]) == 40192, info2
+    assert int(info2["entry:name=windows"]["first_lba"]) == 42240, info2
+    assert int(info2["entry:name=userdata"]["last_lba"]) == 40191, info2
+
+    run(binary, "--restore", disk, os.path.join(tmp, "h32.bin"),
+        os.path.join(tmp, "t32.bin"), "--force")
+    assert open(disk, "rb").read() == at_backup, "restore byte-identical (32-entry)"
+    print("32-entry phase OK (info/backup/dry-run/apply/backup-reloc/restore)")
+
+
 def main() -> None:
     binary = sys.argv[1] if len(sys.argv) > 1 else "work/gptwrite-x86"
     keep = "--keep-temp" in sys.argv
@@ -286,6 +350,8 @@ def main() -> None:
     run(binary, "--apply", disk, "--shrink", "userdata", "40191",
         "--add", "esp", "esp", str(8 * 1024 * 1024), expect=2)
     print("guard OK (apply without --force/--dry-run refused)")
+
+    phase_32_entries(binary, tmp)
 
     if not keep:
         import shutil

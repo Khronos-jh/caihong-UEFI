@@ -14,6 +14,7 @@
 | release-windows-package | dispatch（winimg_run_id 必填；release_tag/prerelease 可选） | ubuntu-24.04 | GitHub Release（assets=winflash.zip+androidflash.zip+segments+侧车+manifest+partition-layout+build-manifest；notes 自动生成） | 长期（Release） |
 | build-simpleinit | dispatch（ref，默认钉 `3d66a6e78d51`） | ubuntu-22.04 | `simpleinit-aarch64-<sha>`（SimpleInitMain.efi / KernelFdtDxe.efi + sha256） | 30d |
 | build-acpi | dispatch + push（`acpi/asl/**`） | ubuntu-24.04 | `dsdt-caihong`（`DSDT_caihong_candidate_out.aml`） | 30d |
+| tool-selftest | dispatch + push（`scripts/winbuild/gptwrite.c` / `gptwrite_selftest.py` / `common.py`） | ubuntu-24.04 | `gptwrite-arm64-<sha>`（设备端静态 gptwrite）；跑 128 项 + 32 项两套夹具自测 | 30d |
 | acpi-check | push main（`acpi/**`）+ PR + dispatch | ubuntu-24.04 | `caihong-acpi-aml-smoke` | 14d |
 
 ## 依赖链

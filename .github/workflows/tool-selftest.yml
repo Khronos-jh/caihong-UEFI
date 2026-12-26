@@ -1,0 +1,62 @@
+name: tool-selftest
+
+# 设备侧工具的轻量自测：只编 x86-64 / arm64 的 gptwrite 并跑
+# scripts/winbuild/gptwrite_selftest.py，不碰 ISO、不碰设备（分钟级）。
+#
+# 为什么单独一条：build-windows-image 里也有同一段 gptwrite 自测，但那条要先把
+# 整个 build job 的依赖装完才轮到它，迭代 gptwrite 时太慢；且那条一旦改动其他环节
+# 失败就看不到自测结论。本 workflow 只回答一个问题：gptwrite 对不对。
+#
+# 政策对齐（docs/ci.md）：一切构建走 Actions；Ubuntu 官方源 only；产物 30d；
+# 本 workflow 绝不对任何真实设备执行（自测只跑 regular-file 夹具）。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/winbuild/gptwrite.c'
+      - 'scripts/winbuild/gptwrite_selftest.py'
+      - 'scripts/winbuild/common.py'
+      - '.github/workflows/tool-selftest.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-selftest
+  cancel-in-progress: false
+
+jobs:
+  gptwrite:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain (Ubuntu official sources)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc python3 gcc-aarch64-linux-gnu file
+
+      - name: Build x86-64 gptwrite
+        run: |
+          mkdir -p work out/device-tools
+          gcc -O2 -o work/gptwrite-x86 scripts/winbuild/gptwrite.c
+
+      - name: Self-test (128-entry upstream fixture + 32-entry caihong fixture)
+        run: python3 scripts/winbuild/gptwrite_selftest.py work/gptwrite-x86
+
+      - name: Cross-build static arm64 gptwrite (device tool)
+        run: |
+          aarch64-linux-gnu-gcc -static -O2 -s -o out/device-tools/gptwrite \
+            scripts/winbuild/gptwrite.c
+          file out/device-tools/gptwrite
+
+      - name: Upload device tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: gptwrite-arm64-${{ github.sha }}
+          if-no-files-found: error
+          path: out/device-tools/gptwrite
+          retention-days: 30

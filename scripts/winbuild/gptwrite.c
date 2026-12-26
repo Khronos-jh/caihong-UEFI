@@ -56,7 +56,7 @@
 
 #define GPT_SIG "EFI PART"
 #define GPT_HDR_SIZE 92u
-#define GPT_NENTRIES 128u
+#define GPT_NENTRIES 128u   /* 上游参考值，非硬约束：见 load_gpt 的几何守卫 */
 #define GPT_ENTRY_SIZE 128u
 #define BACKUP_BYTES (10u * 1024u * 1024u) /* head/tail backup span */
 #define ALIGN_BYTES (1u << 20)             /* 1 MiB */
@@ -317,9 +317,29 @@ static void load_gpt(int fd, Gpt *g, uint32_t sector) {
     g->entry_crc = rd32le(g->raw + 88);
     g->first_usable = rd64le(g->raw + 40);
     g->last_usable = rd64le(g->raw + 48);
-    if (g->nentries != GPT_NENTRIES || g->entry_size != GPT_ENTRY_SIZE)
-        fail("non-standard GPT geometry (entries=%" PRIu64 " size=%" PRIu64 ") — refusing",
-             g->nentries, g->entry_size);
+    /* 几何守卫（2026-12-26 放宽，本机 caihong 实测驱动）。
+     * 原实现强等 nentries==128：一加平板 Pro 出厂 GPT 是 **32 项 × 128 B**
+     * （4Kn，备用项数组落在 disk_last_lba-1），于是原装盘在 --info 这一步就被
+     * "non-standard GPT geometry" 直接拒掉，阶段一无从起头。
+     * 防"损坏表"的真实防线是紧随其后的头 CRC 与项数组 CRC 两道校验，与项数无关；
+     * 这里保留必要约束并补一条变几何后必须显式检查的区间守卫：
+     *   - entry_size 必须 128（entry_unpack 的硬前提）；
+     *   - nentries 限定在可信区间（拒 0/天文数字这类损坏值）；
+     *   - 项数组 [entry_lba, +entry_lbas) 不得越过 first_usable
+     *     （固定 128 项时该式隐含成立，变几何后必须查——否则会把分区数据
+     *      当成项数组读，CRC 不匹配只是运气好）。 */
+    if (g->entry_size != GPT_ENTRY_SIZE)
+        fail("unsupported GPT entry size %" PRIu64 " (need %u) — refusing",
+             g->entry_size, GPT_ENTRY_SIZE);
+    if (g->nentries < 16u || g->nentries > 4096u)
+        fail("implausible GPT entry count %" PRIu64 " — refusing", g->nentries);
+    {
+        uint64_t ent_lbas = (g->nentries * GPT_ENTRY_SIZE + sector - 1) / sector;
+        if (g->entry_lba + ent_lbas > g->first_usable)
+            fail("GPT entries [%" PRIu64 ",+%" PRIu64 ") overlap first_usable=%" PRIu64
+                 " — damaged table, refusing",
+                 g->entry_lba, ent_lbas, g->first_usable);
+    }
     uint8_t hcopy[GPT_HDR_SIZE];
     memcpy(hcopy, g->raw, GPT_HDR_SIZE);
     wr32le(hcopy + 16, 0);

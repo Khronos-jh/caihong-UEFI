@@ -503,12 +503,21 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
   EFI_HANDLE *Handles = NULL;
   UINTN      HandleCount = 0;
   UINTN      i, e;
+  // 诊断累计（在循环【结束后】统一打印）：本应用拒绝后只等 10 秒就关机，
+  // 逐句柄打印会被刷屏滚掉，汇总行才看得见。
+  UINTN      GptDisks = 0;      // 读到 "EFI PART" 的句柄数
+  UINTN      BootLike = 0;      // 名字以 boot_ 开头的条目数（跨盘累计）
+  UINTN      Rejected = 0;      // 有 GPT 但头字段被守卫挡掉
+  UINTN      ReadFail = 0;      // LBA1 读失败（IoAlign/介质限制类）
+  UINT32     FirstBs = 0, FirstN = 0, FirstEsz = 0;
+  UINT64     FirstLast = 0;
 
   *PartCount = 0;
   ZeroMem (Parts, CH_SETDEFAULT_MAX_PARTS * sizeof (*Parts));
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &HandleCount, &Handles);
   if (EFI_ERROR (Status)) {
+    Print (L"CH SD: LocateHandleBuffer %r\n", Status);
     return Status;
   }
 
@@ -534,18 +543,30 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
     // 不匹配 → 所有整盘句柄被 continue 跳过 → 零分区 → 动作条目全死。
     // audit BUG-1 的另一半（要求 LBA0 == "EFI PART"）已删，见下。
     if (EFI_ERROR (ChReadBytes (Blk, (UINT64)SB, sizeof (Hdr), Hdr))) {
+      ReadFail++;      // 与"读到了但不是 GPT"区分：前者多为 IoAlign/介质限制
       continue;
     }
     if (CompareMem (Hdr, CH_COMBINED_GPT_SIGNATURE, 8) != 0) {
-      continue;
+      continue;   // 非整盘 GPT（PartitionDxe 子句柄、无表 LUN 都归此类）
+    }
+    GptDisks++;
+    if (FirstBs == 0) {
+      FirstBs    = SB;
+      FirstLast  = Blk->Media->LastBlock;
+      FirstN     = ChReadU32Le (Hdr + 80);
+      FirstEsz   = ChReadU32Le (Hdr + 84);
     }
     if (ChReadU32Le (Hdr + 12) < 92 || ChReadU32Le (Hdr + 12) > 512) {
+      Rejected++;
       continue;   // HeaderSize
     }
     EntryLBA   = ChReadU64Le (Hdr + 72);
     NumEntries = ChReadU32Le (Hdr + 80);
     EntrySize  = ChReadU32Le (Hdr + 84);
-    if (EntryLBA < 2 || NumEntries == 0 || NumEntries > 128 || EntrySize != 128) {
+    // 上限从 128 放宽到 512：UFS 各 LUN 的 GPT 项数由厂商定，
+    // 硬卡 128 正是 gptwrite 在 32 项上拒跑的同类错误（一次教训两处防）。
+    if (EntryLBA < 2 || NumEntries == 0 || NumEntries > 512 || EntrySize != 128) {
+      Rejected++;
       continue;
     }
 
@@ -570,6 +591,17 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
       }
       if (TypeZero) {
         continue;   // 空条目
+      }
+      // 诊断：宽松前缀统计。用来区分两种完全不同的失败——
+      //   bootlike=0 且 gptdisks 里没有一个含 boot_ 名 → LUN 4 根本没暴露成 BlockIo
+      //   bootlike>0 但 got=0 → 暴露了，是严格匹配/头字段守卫把它挡了
+      {
+        CHAR16 Pre[6];
+        CopyMem (Pre, Ent + 56, 5 * 2);
+        Pre[5] = 0;
+        if (StrnCmp (Pre, L"boot_", 5) == 0) {
+          BootLike++;
+        }
       }
       // 分区名 UTF-16LE @+56, 72B；严格匹配：前 6 字符命中且
       // 第 7 字符起全 NUL（"boot_a"/"boot_b"，防 boot_aa 族误命中）
@@ -598,6 +630,14 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
   }
 
   FreePool (Handles);
+  // 汇总（循环结束后打印，避免被 10 秒关机前的滚屏吃掉）
+  Print (L"CH SD: handles=%u gptdisks=%u bootlike=%u rejected=%u readfail=%u got=%u\n",
+         (UINT32)HandleCount, (UINT32)GptDisks, (UINT32)BootLike,
+         (UINT32)Rejected, (UINT32)ReadFail, (UINT32)*PartCount);
+  if (GptDisks > 0) {
+    Print (L"CH SD: first gpt bs=%u n=%u esz=%u lastblk=%Lu\n",
+           FirstBs, FirstN, FirstEsz, FirstLast);
+  }
   return (*PartCount > 0) ? EFI_SUCCESS : EFI_NOT_FOUND;
 }
 

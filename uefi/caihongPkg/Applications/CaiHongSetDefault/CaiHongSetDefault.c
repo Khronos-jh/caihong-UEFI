@@ -262,6 +262,37 @@ STATIC BOOLEAN ChPathGetFvGuid (IN CONST EFI_DEVICE_PATH_PROTOCOL *Path, OUT UIN
 }
 
 /**
+  从 EFI_LOAD_OPTION 原始缓冲取 OptionalData 首字节（'0'/'1'）作为 target。
+  布局：Attributes(u32)@0 / FilePathListLength(u16)@4 / Description(UTF-16 NUL)@8
+        / FilePath[FpLen] / OptionalData
+**/
+STATIC BOOLEAN ChTargetFromLoadOption (IN CONST UINT8 *Data, IN UINTN DataSize, OUT UINT8 *Target)
+{
+  UINT16  FpLen;
+  UINTN   Desc;
+  UINTN   Opt;
+
+  if (Data == NULL || DataSize < 12) {
+    return FALSE;
+  }
+  FpLen = (UINT16)(Data[4] | (Data[5] << 8));
+  Desc  = 0;
+  while (8 + Desc + 1 < DataSize && (Data[8 + Desc] != 0 || Data[8 + Desc + 1] != 0)) {
+    Desc += 2;
+  }
+  Desc += 2;   // 含 NUL
+  if (FpLen < 12 || 8 + Desc + FpLen > DataSize) {
+    return FALSE;
+  }
+  Opt = 8 + Desc + FpLen;
+  if (DataSize >= Opt + 1 && (Data[Opt] == '0' || Data[Opt] == '1')) {
+    *Target = (UINT8)(Data[Opt] - '0');
+    return TRUE;
+  }
+  return FALSE;
+}
+
+/**
   自识别：找出启动本镜像的 Boot#### 条目，读 OptionalData 首字节 = 请求页 target。
 
   2026-12-26 真机实测重写（原实现打印 "boot option or OptionalData invalid"
@@ -289,6 +320,7 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
   EFI_GUID                  VarGuid;
   UINTN                     VarSize;
   UINT8                     *Data;
+  UINTN                     TotalVars = 0;  // 变量枚举总数（诊断：0 = 变量服务没给东西）
   UINTN                     Scanned = 0;
   UINTN                     NodeHits = 0;
   UINTN                     GuidHits = 0;
@@ -317,7 +349,47 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
     Print (L"CH SetDefault: own FV GUID differs from header constant (inf drift?)\n");
   }
 
-  // 枚举全部 Boot####（不看 BootOrder）
+  // 首选：BootCurrent。UEFI 规定 BDS 经 EfiBootManagerBoot 启动某 Boot#### 时，
+  // 把被启动项编号写进全局变量 BootCurrent。本应用正是被菜单条目启动起来的，
+  // 所以 BootCurrent 就是"启动我的那一项"—— 不需要枚举、也不需要路径匹配。
+  // （真机两轮证明枚举这条路不可靠：scanned 恒 0。）
+  {
+    UINT16  CurNum;
+    UINTN   CurSize = sizeof (CurNum);
+    UINT32  Attr = 0;
+    CHAR16  CurName[16];
+    UINT8   *CurData = NULL;
+    UINTN   CurDataSize = 0;
+
+    Status = gRT->GetVariable (L"BootCurrent", &gEfiGlobalVariableGuid, &Attr, &CurSize, &CurNum);
+    Print (L"CH SetDefault: BootCurrent %r size=%u\n", Status, (UINT32)CurSize);
+    if (!EFI_ERROR (Status) && CurSize == sizeof (CurNum)) {
+      UnicodeSPrint (CurName, sizeof (CurName), L"Boot%04x", CurNum);
+      Status = gRT->GetVariable (CurName, &gEfiGlobalVariableGuid, NULL, &CurDataSize, NULL);
+      if (Status == EFI_BUFFER_TOO_SMALL && CurDataSize >= 12) {
+        CurData = AllocatePool (CurDataSize);
+        if (CurData != NULL &&
+            !EFI_ERROR (gRT->GetVariable (CurName, &gEfiGlobalVariableGuid, NULL, &CurDataSize, CurData))) {
+          if (ChTargetFromLoadOption (CurData, CurDataSize, Target)) {
+            Print (L"CH SetDefault: matched via BootCurrent %s\n", CurName);
+            Found = TRUE;
+          } else {
+            Print (L"CH SetDefault: %s OptionalData not '0'/'1'\n", CurName);
+          }
+        }
+        if (CurData != NULL) {
+          FreePool (CurData);
+        }
+      } else {
+        Print (L"CH SetDefault: %s read %r size=%u\n", CurName, Status, (UINT32)CurDataSize);
+      }
+    }
+    if (Found) {
+      return TRUE;
+    }
+  }
+
+  // 兜底：枚举全部 Boot####（不看 BootOrder），按 FV 文件 GUID 节点匹配
   NameSize = sizeof (Name);
   Name[0]  = 0;
   while (TRUE) {
@@ -326,10 +398,11 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
       break;
     }
     if (EFI_ERROR (Status)) {
-      // 含 EFI_BUFFER_TOO_SMALL：不推进游标重试会原地死循环，宁可停。
-      // Boot#### 名固定 10 字符，256 字符缓冲不可能不够——真出错就是变量服务异常。
+      // 含 EFI_BUFFER_TOO_SMALL：不推进游标重试会原地死循环，宁可停并报出状态。
+      Print (L"CH SetDefault: enum aborted %r after %u vars\n", Status, (UINT32)TotalVars);
       break;
     }
+    TotalVars++;
     // ⚠ CompareGuid() 返回 TRUE 表示【相等】—— 上一版漏了取反，
     // 等于把所有全局变量（Boot#### 全在此命名空间下）跳过 → scanned 0。
     // Boot#### = "Boot" + 4 位十六进制 = 8 个字符（不是 10）。
@@ -412,8 +485,8 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
     // scanned=0 → 变量枚举有问题；scanned>0 但 nodeHits=0 → Boot#### 路径里没有
     // 04/06 节点（形状不同，需再适配）；nodeHits>0 但 guidHits=0 → GUID 不一致
     // （.inf 与头常量漂移，或条目指向别的文件）。
-    Print (L"CH SetDefault: scanned %u Boot####, FV-file nodes %u, GUID hits %u\n",
-           (UINT32)Scanned, (UINT32)NodeHits, (UINT32)GuidHits);
+    Print (L"CH SetDefault: vars %u, Boot#### %u, FV-file nodes %u, GUID hits %u\n",
+           (UINT32)TotalVars, (UINT32)Scanned, (UINT32)NodeHits, (UINT32)GuidHits);
   }
   return Found;
 }

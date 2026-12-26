@@ -328,9 +328,26 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
       // Boot#### 名固定 10 字符，256 字符缓冲不可能不够——真出错就是变量服务异常。
       break;
     }
-    if (CompareGuid (&VarGuid, &gEfiGlobalVariableGuid) || StrLen (Name) != 10 ||
+    // Boot#### = "Boot" + 4 位十六进制 = 【8】个字符（不是 10）。
+    // 上一版误写 StrLen != 10 把所有条目全滤掉（真机 scanned 0）。
+    // 必须再校验后 4 位是十六进制，否则 BootNext（同样 8 字符）会混进来。
+    if (CompareGuid (&VarGuid, &gEfiGlobalVariableGuid) || StrLen (Name) != 8 ||
         StrnCmp (Name, L"Boot", 4) != 0) {
-      continue;                        // 只要 Boot####（4 位十六进制）
+      continue;
+    }
+    {
+      UINTN k;
+      BOOLEAN HexOnly = TRUE;
+      for (k = 4; k < 8; k++) {
+        CHAR16 c = Name[k];
+        if (!((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F') || (c >= L'a' && c <= L'f'))) {
+          HexOnly = FALSE;
+          break;
+        }
+      }
+      if (!HexOnly) {
+        continue;   // BootNext / Boot#### 之外的非十六进制名
+      }
     }
 
     Scanned++;

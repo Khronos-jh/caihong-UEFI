@@ -183,6 +183,17 @@ jobs:
             --selector "${RUNNER_TEMP}/selout_nokeys/selector.bin" --default uefi \
             --out out/caihong-combined-default-uefi-nokeys.img \
             --json-out out/caihong-combined-default-uefi-nokeys.json
+          # 回程二分件（2026-12-26 本机实测驱动）：target=0 + 无按键窗口选择器。
+          # 现象：default-android（keys 件，target=0）刷入后定屏挂死 2/2，而 append
+          # （code1 不改）25 秒正常进安卓 => 挂在 selector_main 的「跳回原厂内核」分支。
+          # 此件走 #else 纯 jump（零 SP/零 VBAR/零 SPMI）：
+          #   能进安卓 => 崩在 keys 件的 arm_protection/disarm 收尾或 x4 未清；
+          #   仍挂死 => 崩在 base + ANDROID_STEXT 目标本身（口径/基址），与保护窗无关。
+          python3 tools/combined-boot/combine_caihong_boot.py request \
+            --stock work/boot_b_stock.img --fd "$FD" --shim work/caihong_bootshim.bin \
+            --selector "${RUNNER_TEMP}/selout_nokeys/selector.bin" --default android \
+            --out out/caihong-combined-default-android-nokeys.img \
+            --json-out out/caihong-combined-default-android-nokeys.json
           # 写探针件：与 23a727e 可用 nokeys 唯一差异 = 一条 str 到槽内零区。
           # 进 Windows => 本阶段可写，v3 死于 VBAR 劫持；900E => store 即死。
           python3 tools/combined-boot/combine_caihong_boot.py request \
@@ -210,6 +221,7 @@ jobs:
             echo '| default-android | 跳选择器 | 默认 Android；开机 3 秒内按住音量下/电源 = 本次 UEFI→Windows（翻转，不持久） |'
             echo '| default-uefi | 跳选择器 | 默认进 UEFI→Windows；开机 3 秒内按住音量下/电源 = 本次回 Android（翻转，不持久） |'
           echo '| default-uefi-nokeys | 跳选择器（无按键代码） | 900E 二分诊断件：此件正常而 default-uefi 崩 => 按键窗口问题 |'
+          echo '| default-android-nokeys | 跳选择器（无按键代码） | 回程二分件：此件进安卓而 default-android 挂 => keys 件收尾问题；仍挂 => ANDROID_STEXT 目标本身 |'
           echo '| probwrite | 跳选择器（仅多一条 str） | 写探针：进 Windows => 可写、v3 死于 VBAR；900E => 本阶段 store 即死，选择器转无栈 asm |'
             echo ""
             echo "一次性刷写（需电脑）：\`fastboot flash boot_b caihong-combined-<变体>.img\`"

@@ -181,17 +181,58 @@ STATIC EFI_STATUS ChWriteBytes (
   自识别返回 invalid，动作条目全死。现改为枚举全部 Boot#### + 按 FV FILE_GUID
   节点匹配，详见 ChFindOwnBootOption 的注释。
 **/
-// FV 驻留文件设备路径节点（MdePkg MEDIA 类型 0x04 / 子类型 0x04）。
-// 这里按原始字节解析，不依赖 EFI_FW_VOL_FILEPATH_DEVICE_PATH typedef，
-// 避免不同 Mu 树版本的结构名差异。
+// 设备路径节点（MdePkg Protocol/DevicePath.h）：
+//   MEDIA_DEVICE_PATH = 0x04 类型；其下子类型
+//     0x01 HARDDRIVE / 0x02 CDROM / 0x03 BIOS_VENDOR
+//     0x04 FILE_PATH（字符串，【不是】GUID）
+//     0x05 FW_VOL_DEVICE_PATH（FV 卷 GUID）
+//     0x06 FW_VOL_FILEPATH_DEVICE_PATH（FV 文件 GUID）← 我们要的
+//   2026-12-26 真机第一轮误用 0x04（当成 FV 文件节点）→ "no FV file node"。
+// 按原始字节解析，不依赖 typedef，避免 Mu 树版本结构名差异。
 #define CH_DP_TYPE_MEDIA       0x04u
-#define CH_DP_SUBTYPE_FVFILE   0x04u
+#define CH_DP_SUBTYPE_FVFILE   0x06u
+#define CH_DP_SUBTYPE_FVVOL    0x05u
 #define CH_DP_END_TYPE         0xFFu
 #define CH_DP_MIN_NODE_LEN     4u
 
 /**
-  从设备路径里取第一个 FV FILE_GUID（MEDIA/FW_VOL_FILE 节点）。
-  返回 TRUE = 找到；节点长度不足或遇 END/畸形长度则 FALSE（防死循环）。
+  诊断用：打印设备路径前 MaxNodes 个节点的 类型/子类型/长度。
+  下次再对不上，屏幕上直接能看到真实节点形状，不用再来一轮编译。
+**/
+STATIC VOID ChDumpPath (IN CONST CHAR16 *Tag, IN CONST EFI_DEVICE_PATH_PROTOCOL *Path, IN UINTN MaxNodes)
+{
+  CONST UINT8 *p = (CONST UINT8 *)Path;
+  UINTN        n = 0;
+  UINT8        Type, Sub;
+  UINT16       Len;
+
+  if (Path == NULL) {
+    Print (L"%s: (null path)\n", Tag);
+    return;
+  }
+  Print (L"%s:", Tag);
+  while (n < MaxNodes) {
+    Type = p[0];
+    Sub  = p[1];
+    Len  = (UINT16)(p[2] | ((UINT16)p[3] << 8));
+    if (Len < CH_DP_MIN_NODE_LEN) {
+      Print (L" [bad len %02x at node %u]\n", Len, (UINT32)n);
+      return;
+    }
+    Print (L " %02x/%02x/%04x", Type, Sub, Len);
+    n++;
+    if (Type == CH_DP_END_TYPE && Sub == CH_DP_END_TYPE) {
+      Print (L " (END)\n");
+      return;
+    }
+    p += Len;
+  }
+  Print (L " ...(truncated)\n");
+}
+
+/**
+  从设备路径里取第一个 FV 文件节点（MEDIA/0x06）的 GUID。
+  返回 TRUE = 找到；遇 END 或畸形长度即停（防死循环）。
 **/
 STATIC BOOLEAN ChPathGetFvGuid (IN CONST EFI_DEVICE_PATH_PROTOCOL *Path, OUT UINT8 *Guid)
 {
@@ -249,6 +290,7 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
   UINTN                     VarSize;
   UINT8                     *Data;
   UINTN                     Scanned = 0;
+  UINTN                     NodeHits = 0;
   UINTN                     GuidHits = 0;
   BOOLEAN                   Found = FALSE;
   STATIC CONST EFI_GUID     mChSelfGuid = CH_COMBINED_SETDEFAULT_FILE_GUID;
@@ -261,8 +303,9 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
     return FALSE;
   }
   OwnPath = Img->FilePath;
+  ChDumpPath (L"CH SetDefault: own path", OwnPath, 8);
   if (!ChPathGetFvGuid (OwnPath, OwnGuid)) {
-    Print (L"CH SetDefault: own FilePath has no FV file node\n");
+    Print (L"CH SetDefault: own FilePath has no FV file node (subtype 04/06)\n");
     return FALSE;
   }
   // 交叉校验：自身 FV 文件 GUID 应等于 CombinedBoot.h 里的常量
@@ -326,6 +369,7 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
         FreePool (Data);
         continue;
       }
+      NodeHits++;                       // 该条目有 FV 文件节点（形状对，可能 GUID 不同）
       if (CompareMem (PathGuid, OwnGuid, 16) != 0) {
         FreePool (Data);
         continue;
@@ -345,8 +389,11 @@ STATIC BOOLEAN ChFindOwnBootOption (OUT UINT8 *Target)
   }
 
   if (!Found) {
-    Print (L"CH SetDefault: scanned %u Boot#### options, FV GUID hits %u\n",
-           (UINT32)Scanned, (UINT32)GuidHits);
+    // scanned=0 → 变量枚举有问题；scanned>0 但 nodeHits=0 → Boot#### 路径里没有
+    // 04/06 节点（形状不同，需再适配）；nodeHits>0 但 guidHits=0 → GUID 不一致
+    // （.inf 与头常量漂移，或条目指向别的文件）。
+    Print (L"CH SetDefault: scanned %u Boot####, FV-file nodes %u, GUID hits %u\n",
+           (UINT32)Scanned, (UINT32)NodeHits, (UINT32)GuidHits);
   }
   return Found;
 }

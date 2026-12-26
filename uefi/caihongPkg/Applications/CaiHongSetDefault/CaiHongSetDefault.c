@@ -513,8 +513,12 @@ STATIC UINTN ChCountHandles (IN EFI_GUID *Protocol)
   本应用从 FV 直接加载，BDS 只会为【被启动项的设备路径】做 ConnectController；
   动作条目指向 FV 文件，不触发 UFS 栈连接 → 真机实测 LocateHandleBuffer(BlockIo)
   返回 Not Found（菜单里能看到 "Internal Storage" 只是因为那是 Boot#### 变量名）。
-  这里补一次显式连接：对所有带 DriverBinding 的句柄 ConnectController(RECURSIVE)，
-  等价于 BDS 的 ConnectAll。返回被连上的句柄数。
+
+  ⚠ 上一版这里遍历 gEfiDriverBindingProtocolGuid 的句柄并调 ConnectController，
+  是错的：那些是【驱动自身的句柄】，对它们调 ConnectController 是空操作
+  （真机 bio=0 db=17 -> connect -> after connect bio=0 即证）。
+  正确做法与 BdsDxe 的 ConnectAll 一致：遍历【设备路径句柄】逐个 ConnectController，
+  让 DXE 核心沿设备路径自顶向下绑定驱动。
 **/
 STATIC UINTN ChConnectAll (VOID)
 {
@@ -523,7 +527,7 @@ STATIC UINTN ChConnectAll (VOID)
   UINTN       i;
   UINTN       Connected = 0;
 
-  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiDriverBindingProtocolGuid, NULL, &Count, &H))) {
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiDevicePathProtocolGuid, NULL, &Count, &H))) {
     return 0;
   }
   for (i = 0; i < Count; i++) {
@@ -560,10 +564,12 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
   {
     UINTN  PreBio = ChCountHandles (&gEfiBlockIoProtocolGuid);
     UINTN  PreDb  = ChCountHandles (&gEfiDriverBindingProtocolGuid);
+    UINTN  PreDp  = ChCountHandles (&gEfiDevicePathProtocolGuid);
 
     if (PreBio == 0) {
-      Print (L"CH SD: bio=0 db=%u -> connect\n", (UINT32)PreDb);
-      if (PreDb > 0) {
+      Print (L"CH SD: bio=0 dp=%u db=%u -> connect\n",
+             (UINT32)PreDp, (UINT32)PreDb);
+      if (PreDp > 0) {
         ChConnectAll ();
       }
       Print (L"CH SD: after connect bio=%u\n",

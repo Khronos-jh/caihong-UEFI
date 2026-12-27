@@ -49,10 +49,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies (Ubuntu official sources)
+      - name: Install dependencies (Ubuntu official sources; clang pinned to 18)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3 xz-utils clang llvm lld
+          sudo apt-get install -y --no-install-recommends python3 xz-utils clang clang-18 llvm llvm-18 lld lld-18
+          # 钉死 clang 主版本到 18（#153：apt 滚动默认 clang 致 r2→r3 选择器 31B
+          # 立即数编码级漂移）。版本化包名（clang-18/llvm-18/lld-18）钉 major；
+          # 未版本化元包（clang/llvm/lld）提供 Makefile 消费的全部未版本化工具名
+          # （clang/ld.lld/llvm-objcopy/llvm-readelf/llvm-objdump/llvm-nm），
+          # 避免逐个符号链接枚举（#153 教训：fixup1 漏 llvm-readelf/objdump 致
+          # guard Machine=''；fixup2 漏 llvm-nm 致 check 目标 ERROR 缺 _start
+          # ——run 52130361853/52132123510）。残差=套件内 point-release 漂移
+          # （CI 日志版本打印可审计）。Makefile 与 make 站点零改动。
           clang --version | head -1
           ld.lld --version | head -1
 
@@ -303,8 +311,11 @@ jobs:
           name: caihong-combined-boot-${{ github.sha }}
           if-no-files-found: error
           compression-level: 1
+          # 批 #152 用户裁定（2026-12-27）：Artifacts 仅导出 default-android
+          # 判据件（img+json）+ sha 清单；其余 7 变体仍构建（CI 回归覆盖口径）
+          # 但不入产物——交付口径收窄。
           path: |
-            out/*.img
-            out/*.json
+            out/caihong-combined-default-android.img
+            out/caihong-combined-default-android.json
             out/combined-boot.sha256
           retention-days: 30

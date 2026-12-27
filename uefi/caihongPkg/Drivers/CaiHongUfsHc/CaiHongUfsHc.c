@@ -78,6 +78,14 @@
 #define CH_HC_UTRLRSR           0x60
 #define CH_HC_UTMLDBR           0x78
 #define CH_HC_UTMRLRSR          0x80
+// UIC 命令寄存器组（EDK2 MdePkg/Include/IndustryStandard/UfsHci.h:61-64 核对）
+#define CH_HC_UICCMD            0x90   // UFS_HC_UIC_CMD_OFFSET
+#define CH_HC_UCMD_ARG1         0x94   // UFS_HC_UCMD_ARG1_OFFSET
+#define CH_HC_UCMD_ARG2         0x98   // UFS_HC_UCMD_ARG2_OFFSET
+#define CH_HC_UCMD_ARG3         0x9C   // UFS_HC_UCMD_ARG3_OFFSET
+#define CH_HC_HCS_UCRDY         BIT3   // UFS_HC_HCS_UCRDY
+#define CH_HC_IS_UCCS           BIT10  // UFS_HC_IS_UCCS（W1C）
+#define CH_UIC_DME_HIBERNATE_EXIT  0x18  // 内核 ufshci.h UIC_CMD_DME_HIBER_EXIT（0x17=ENTER）
 
 // apps_smmu GR0 offsets
 #define CH_SMMU_GR0_SMR         0x800           // + 4*slot
@@ -506,7 +514,10 @@ ChUfsPlatformCb (
     if ((Hcs & BIT3) && !(Hcs & BIT1)) {
       EDKII_UIC_COMMAND Cmd;
       ZeroMem (&Cmd, sizeof (Cmd));
-      Cmd.Opcode = 0x17; // DME_HIBERNATE_EXIT
+      // 勘误（真机 2026-12-28 对照 EDK2 UfsUicDmeHibern8Exit / 内核
+      // UIC_CMD_DME_HIBER_EXIT 双源核对）：0x17=DME_HIBERNATE_ENTER，
+      // EXIT=0x18。上游原注释写 EXIT 用值 ENTER，属笔误。
+      Cmd.Opcode = CH_UIC_DME_HIBERNATE_EXIT;
       (VOID)Ifc->UfsExecUicCommand (Ifc, &Cmd);
     }
   }
@@ -599,6 +610,66 @@ ChUfsRawOneShot (
   return EFI_SUCCESS;
 }
 
+//
+// 寄存器版 DME_HIBERNATE_EXIT —— 照抄 EDK2 UfsPassThruDxe
+// UfsExecUicCommands（UfsPassThruHci.c:1664-1749，真机验证过的路径）：
+//   清 IS.UCCS(W1C) → 写 ARG1/2/3（exit 无参全 0）→ 等 HCS.UCRDY →
+//   写 UICCMD=0x18 → 等 IS.UCCS → 读 ARG2 低字节=UIC 结果码。
+// 真机 2026-12-28 定案 step=51 ST=TIMEOUT：ABL 把 UniPro 留在 hibern8，
+// 不先退休眠则任何 UTP 门铃（NOP OUT 探活）永不清零。平台回调里那份
+// exit 挂在 PreLinkStartup——要等 step6 发布协议后才会被调，step5 失败
+// 时永远轮不到；且其 Opcode 写的 0x17 实为 DME_HIBERNATE_ENTER（笔误，
+// EXIT=0x18，内核 ufshci.h UIC_CMD_DME_HIBER_EXIT 与 EDK2 双源核对）。
+// 偏移 0x90/0x94/0x98/0x9C 与 MdePkg IndustryStandard/UfsHci.h:61-64 一致。
+//
+STATIC EFI_STATUS
+ChUfsUicHibernateExit (
+  VOID
+  )
+{
+  UINT64  Base = CH_UFS_MMIO_BASE;
+  UINT32  Data;
+
+  Data = MmioRead32 ((UINTN)(Base + CH_HC_IS));
+  if (Data & CH_HC_IS_UCCS) {
+    MmioWrite32 ((UINTN)(Base + CH_HC_IS), CH_HC_IS_UCCS);   // W1C 清残留
+  }
+
+  // HCI 规定：参数寄存器先写，UICCMD 最后写
+  MmioWrite32 ((UINTN)(Base + CH_HC_UCMD_ARG1), 0);
+  MmioWrite32 ((UINTN)(Base + CH_HC_UCMD_ARG2), 0);
+  MmioWrite32 ((UINTN)(Base + CH_HC_UCMD_ARG3), 0);
+
+  for (UINTN Elapsed = 0; Elapsed < 500000; Elapsed += 100) {
+    if (MmioRead32 ((UINTN)(Base + CH_HC_HCS)) & CH_HC_HCS_UCRDY) {
+      break;
+    }
+    gBS->Stall (100);
+  }
+  if ((MmioRead32 ((UINTN)(Base + CH_HC_HCS)) & CH_HC_HCS_UCRDY) == 0) {
+    return EFI_TIMEOUT;   // 控制器 UIC 引擎没就绪
+  }
+
+  MmioWrite32 ((UINTN)(Base + CH_HC_UICCMD), CH_UIC_DME_HIBERNATE_EXIT);
+
+  for (UINTN Elapsed = 0; Elapsed < 2000000; Elapsed += 100) {
+    if (MmioRead32 ((UINTN)(Base + CH_HC_IS)) & CH_HC_IS_UCCS) {
+      break;
+    }
+    gBS->Stall (100);
+  }
+  Data = MmioRead32 ((UINTN)(Base + CH_HC_IS));
+  if ((Data & CH_HC_IS_UCCS) == 0) {
+    return EFI_TIMEOUT;   // 链路唤醒握手没完成（PA_STALL 没走完）
+  }
+  MmioWrite32 ((UINTN)(Base + CH_HC_IS), CH_HC_IS_UCCS);   // 消费掉完成位
+
+  if ((MmioRead32 ((UINTN)(Base + CH_HC_UCMD_ARG2)) & 0xFFU) != 0) {
+    return EFI_DEVICE_ERROR;   // UIC 结果码非 0（例如链路本来就不在 hibern8）
+  }
+  return EFI_SUCCESS;
+}
+
 STATIC EFI_STATUS
 ChUfsWakeFromPowerDown (
   VOID
@@ -606,6 +677,13 @@ ChUfsWakeFromPowerDown (
 {
   UINT8 Req[32], Rsp[64];
   EFI_STATUS St;
+
+  // 0. DME_HIBERNATE_EXIT（真机 06:39 定案 step=51 ST=TIMEOUT 根因修复）：
+  //    ABL 关机把 UniPro 留在 hibern8，不先退休眠则下面任何 UTP 门铃都
+  //    不清零。结果不阻断——链路本就 Active 时命令可能回非 0，紧随的
+  //    NOP OUT 探活才是链路是否真活的裁判；若 51 仍超时则退出没生效。
+  mChUfsStep = 50;
+  (VOID)ChUfsUicHibernateExit ();
 
   // 子步编码（真机 2026-12-28：step=5 已定案，但四子步都收敛到同一层，
   // 照片拿不到 st 时无法分环。把 mChUfsStep 细化为 51..54 上报，菜单原样

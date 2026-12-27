@@ -125,6 +125,7 @@ STATIC UINT32  mChUfsSavedSmr     = 0;
 STATIC UINT32  mChUfsSavedS2cr    = 0;
 STATIC BOOLEAN mChUfsDbrPending   = FALSE;
 STATIC EFI_EVENT mChUfsEbsEvent   = NULL;
+STATIC UINT32  mChUfsStep         = 0;  // 诊断信箱步数（唤醒子步细化 51..54，见 ChUfsWakeFromPowerDown）
 
 //
 // iter3.46 —— EBS 存储安全 + 看门狗续命（设备无关编写；WP 默认关闭，待 caihong LUN dump 校准后启用）。
@@ -606,7 +607,11 @@ ChUfsWakeFromPowerDown (
   UINT8 Req[32], Rsp[64];
   EFI_STATUS St;
 
+  // 子步编码（真机 2026-12-28：step=5 已定案，但四子步都收敛到同一层，
+  // 照片拿不到 st 时无法分环。把 mChUfsStep 细化为 51..54 上报，菜单原样
+  // 显示，下张照片直接见子步。5x 与步 1..6 不冲突。）
   // 1. NOP OUT sanity check
+  mChUfsStep = 51;
   ZeroMem (Req, sizeof (Req));
   Req[3] = 1;
   St = ChUfsRawOneShot (Req, 32, Rsp, 32, 200000);
@@ -615,6 +620,7 @@ ChUfsWakeFromPowerDown (
   }
 
   // 2. Query bCurrentPowerMode (attr 0x02): 0x11=Active, 0x22=Sleep, 0x33=PowerDown
+  mChUfsStep = 52;
   ZeroMem (Req, sizeof (Req));
   Req[0]  = 0x16;  // QUERY_REQ
   Req[3]  = 2;
@@ -626,10 +632,12 @@ ChUfsWakeFromPowerDown (
     return EFI_ERROR (St) ? St : EFI_DEVICE_ERROR;
   }
   if (Rsp[23] == 0x11) {
+    mChUfsStep = 5;
     return EFI_SUCCESS;  // already UFS-Active
   }
 
   // 3. Wake to UFS-Active via SCSI START STOP UNIT (PC=1) on WLUN 0xD0
+  mChUfsStep = 53;
   ZeroMem (Req, sizeof (Req));
   Req[0]  = 0x01;  // COMMAND UPIU
   Req[2]  = 0xD0;  // WLUN 0xD0
@@ -642,6 +650,7 @@ ChUfsWakeFromPowerDown (
   }
 
   // 4. Confirm bCurrentPowerMode == 0x11
+  mChUfsStep = 54;
   ZeroMem (Req, sizeof (Req));
   Req[0]  = 0x16;
   Req[3]  = 4;
@@ -652,6 +661,7 @@ ChUfsWakeFromPowerDown (
   if (EFI_ERROR (St) || Rsp[0] != 0x36 || Rsp[6] != 0x00 || Rsp[23] != 0x11) {
     return EFI_ERROR (St) ? St : EFI_DEVICE_ERROR;
   }
+  mChUfsStep = 5;
   return EFI_SUCCESS;
 }
 
@@ -897,7 +907,8 @@ ChUfsGhWdtPing (
 // 期的行随后被 CaiHongDiag/菜单滚屏推出可见区（真机 2026-12-27：应用侧读到
 // ufs_hc=0 却看不到原因）。步数必须带——步 1 和步 2 都返回 EFI_NOT_READY，
 // 光看错误码分不出断在哪一环。详见 Include/ChUfsDiag.h 头注释。
-STATIC UINT32  mChUfsStep = 0;
+// （mChUfsStep 定义已前移至模块变量区——唤醒子步 51..54 需在
+//   ChUfsWakeFromPowerDown 里直接写它。）
 
 STATIC
 VOID

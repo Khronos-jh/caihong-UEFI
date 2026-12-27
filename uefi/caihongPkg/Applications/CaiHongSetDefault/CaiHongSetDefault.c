@@ -62,6 +62,11 @@
 
 #include <Guid/GlobalVariable.h>
 
+// 只借 GUID 做句柄计数，不引 <Protocol/UfsHostController.h>：该头在 Mu pin
+// （cfb93724）上的可达路径未核，引了可能编不过；GUID 符号由 INF [Protocols]
+// 经 AutoGen 提供。声明处见 MdeModulePkg.dec:703（EDK2 master 已核）。
+extern EFI_GUID  gEdkiiUfsHostControllerProtocolGuid;
+
 #include "../../Include/CombinedBoot.h"
 
 #define CH_SETDEFAULT_MAX_DISKS     8
@@ -540,6 +545,48 @@ STATIC UINTN ChConnectAll (VOID)
 }
 
 /**
+  兜底连接：对系统里【每一个句柄】调一次 ConnectController。
+
+  动机（真机 2026-12-27 实测：bio=0 dp=5 db=17 -> connect -> after connect bio=0）：
+  上一版已按 BdsDxe 的 ConnectAll 正确遍历设备路径句柄，仍然零 BlockIo。dp=5 这个
+  数本身就说明系统里带 DevicePath 的句柄极少——若 CaiHongUfsHc 发布的控制器句柄
+  因任何原因没挂上 DevicePath（它的 .inf 声明了要挂，但运行时是否真挂上未验），
+  ConnectAll 这种"只遍历 DevicePath 句柄"的写法就永远轮不到它，
+  UfsPassThru → ScsiBus → ScsiDisk 整条链自然一步都不启动。
+  LocateHandleBuffer (AllHandles, NULL, NULL) 不按协议过滤，专门覆盖这种漏网。
+
+  对驱动自身句柄调 ConnectController 是空操作（已知），但无害；这里要的是
+  "任何可能是控制器的句柄都被试过"，不是精确语义。
+**/
+STATIC
+VOID
+ChConnectEverythingHard (
+  OUT UINTN  *Total,
+  OUT UINTN  *Ok
+  )
+{
+  EFI_HANDLE  *H = NULL;
+  UINTN       Count = 0;
+  UINTN       i;
+  UINTN       Good = 0;
+
+  *Total = 0;
+  *Ok    = 0;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (AllHandles, NULL, NULL, &Count, &H))) {
+    return;
+  }
+  for (i = 0; i < Count; i++) {
+    if (!EFI_ERROR (gBS->ConnectController (H[i], NULL, NULL, TRUE))) {
+      Good++;
+    }
+  }
+  FreePool (H);
+  *Total = Count;
+  *Ok    = Good;
+}
+
+/**
   GPT 自解析：遍历 BlockIo 句柄，磁盘头 "EFI PART" → 解析分区表，
   按名收集 boot_a/boot_b（UTF-16LE 名，36 字符槽）。
   不依赖 PartitionDxe 子句柄（其无分区名 API），磁盘句柄 raw 读写
@@ -565,15 +612,27 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
     UINTN  PreBio = ChCountHandles (&gEfiBlockIoProtocolGuid);
     UINTN  PreDb  = ChCountHandles (&gEfiDriverBindingProtocolGuid);
     UINTN  PreDp  = ChCountHandles (&gEfiDevicePathProtocolGuid);
+    UINTN  UhcPre = ChCountHandles (&gEdkiiUfsHostControllerProtocolGuid);
 
     if (PreBio == 0) {
-      Print (L"CH SD: bio=0 dp=%u db=%u -> connect\n",
-             (UINT32)PreDp, (UINT32)PreDb);
+      UINTN  All = 0;
+      UINTN  Ok  = 0;
+
+      // ufs_hc=0 => CaiHongUfsHc 根本没发布控制器协议：断点在我们自己驱动的
+      //   入口（与连接时机无关，去查它的 XPU/时钟路径）。
+      // ufs_hc>0 而 bio 仍 0 => 控制器在，断在 UfsPassThru/ScsiBus/ScsiDisk 绑定。
+      Print (L"CH SD: bio=0 dp=%u db=%u ufs_hc=%u -> dp-pass\n",
+             (UINT32)PreDp, (UINT32)PreDb, (UINT32)UhcPre);
       if (PreDp > 0) {
         ChConnectAll ();
       }
-      Print (L"CH SD: after connect bio=%u\n",
+      Print (L"CH SD: dp-pass bio=%u\n",
              (UINT32)ChCountHandles (&gEfiBlockIoProtocolGuid));
+      ChConnectEverythingHard (&All, &Ok);
+      Print (L"CH SD: hard-pass all=%u ok=%u bio=%u ufs_hc=%u\n",
+             (UINT32)All, (UINT32)Ok,
+             (UINT32)ChCountHandles (&gEfiBlockIoProtocolGuid),
+             (UINT32)ChCountHandles (&gEdkiiUfsHostControllerProtocolGuid));
     }
   }
 

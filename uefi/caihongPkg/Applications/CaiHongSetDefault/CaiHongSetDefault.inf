@@ -57,6 +57,7 @@
   gEfiLoadedImageProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiDriverBindingProtocolGuid        ## CONSUMES (补做 BDS 未做的存储栈连接)
+  gEdkiiUfsHostControllerProtocolGuid  ## CONSUMES (仅计数：定位存储链断在入口还是绑定)
 
 [Guids]
   gEfiGlobalVariableGuid

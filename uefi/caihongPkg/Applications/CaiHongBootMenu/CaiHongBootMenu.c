@@ -391,6 +391,7 @@ STATIC VOID ChBmUtf16ToAscii (OUT CHAR8 *Dst, IN UINTN DstSize, IN CONST CHAR16 
 #define CH_BM_RGB_ACTION  0xE8913Au
 #define CH_BM_RGB_ERR     0xE94B3Cu
 #define CH_BM_RGB_BAR_BG  0x1A1E26u
+#define CH_BM_RGB_DIAG    0xFFD400u   /* 诊断行专用亮黄：用户 2026-12-28 要求，黑底最醒目，屏摄易定位 */
 
 STATIC VOID ChBmCheckpoint (IN CH_GFX_CANVAS *C, IN UINT32 Rgb)
 {
@@ -427,9 +428,11 @@ STATIC VOID ChBmRender (
   ChGfxBrand (C);
   ChGfxTextCenter (C, H * 42u / 100u, H / 120u + 1u, CH_BM_RGB_TITLE, "SELECT STARTUP");
   ChGfxTextCenter (C, H * 47u / 100u, H / 200u + 2u, CH_BM_RGB_MUTE, InfoLine);
-  /* UFS 诊断独立行（短文本，居中不触边；EDGE 亮色便于照片判读）。 */
+  /* UFS 诊断独立行：亮黄+适度加大（用户 2026-12-28 要求黄字好定位；
+     字号=H/130 时最长串 "UFS step=54 st=Device Error" ≈27字符仍 < 屏宽，
+     不会重蹈 05:48 裁字覆辙）。 */
   if (DiagLine != NULL && DiagLine[0] != 0) {
-    ChGfxTextCenter (C, H * 50u / 100u, H / 160u + 1u, CH_BM_RGB_EDGE, DiagLine);
+    ChGfxTextCenter (C, H * 50u / 100u, H / 130u + 1u, CH_BM_RGB_DIAG, DiagLine);
   }
 
   CardsTop = H * 54u / 100u;

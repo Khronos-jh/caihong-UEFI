@@ -75,6 +75,7 @@
 #include <Guid/GlobalVariable.h>
 
 #include "../../Include/CombinedBoot.h"
+#include "../../Include/ChUfsDiag.h"
 #include "ChBootMenuGfx.h"
 
 #define CH_BM_MAX_OPTIONS     16u
@@ -576,6 +577,26 @@ STATIC VOID ChBmRunGraphics (VOID)
     AsciiSPrint (Info, sizeof (Info), "PRE-KERNEL DEFAULT: UNKNOWN (page invalid/absent)");
   }
   (VOID)Gen; (VOID)Parsed;
+
+  /* 诊断（真机 2026-12-27）：ufs_hc=0 时全链看不见盘，但本机键盘不可用、
+   * 进不了 Shell 敲 dut，也没有串口通道。CaiHongUfsHc 把 (步数,返回码) 写进
+   * EmuVariable RAM 信箱（ChUfsDiag.h），这里直接借菜单信息行上屏——
+   * 一张照片即可判读，跨断电自清不留残留。 */
+  {
+    CH_UFS_DIAG  UfsDiag;
+    UINTN        UfsSz = sizeof (UfsDiag);
+    EFI_STATUS   UfsSt;
+    CHAR8        UfsTag[48];
+
+    UfsSt = gRT->GetVariable (
+                  CH_UFS_DIAG_VAR_NAME, &gEfiGlobalVariableGuid, NULL, &UfsSz, &UfsDiag);
+    if (!EFI_ERROR (UfsSt) && (UfsSz == sizeof (UfsDiag)) && (UfsDiag.Magic == CH_UFS_DIAG_MAGIC)) {
+      AsciiSPrint (UfsTag, sizeof (UfsTag), " | UFS step=%u st=%r", UfsDiag.Step, UfsDiag.Status);
+    } else {
+      AsciiSPrint (UfsTag, sizeof (UfsTag), " | UFS diag=%r", UfsSt);
+    }
+    AsciiStrCatS (Info, sizeof (Info), UfsTag);
+  }
 
   Timeout = PcdGet16 (PcdPlatformBootTimeOut);
   Ticks = (Timeout > 0) ? (INTN)Timeout * 10 : -1;   /* -1 = 无超时 */

@@ -412,6 +412,7 @@ STATIC VOID ChBmRender (
   IN UINTN         DefaultIdx,
   IN INTN          RemainingTicks,   /* 100ms 拍；<=0 = 无超时 */
   IN CONST CHAR8   *InfoLine,
+  IN CONST CHAR8   *DiagLine,
   IN CONST CHAR8   *ErrLine
   )
 {
@@ -426,6 +427,10 @@ STATIC VOID ChBmRender (
   ChGfxBrand (C);
   ChGfxTextCenter (C, H * 42u / 100u, H / 120u + 1u, CH_BM_RGB_TITLE, "SELECT STARTUP");
   ChGfxTextCenter (C, H * 47u / 100u, H / 200u + 2u, CH_BM_RGB_MUTE, InfoLine);
+  /* UFS 诊断独立行（短文本，居中不触边；EDGE 亮色便于照片判读）。 */
+  if (DiagLine != NULL && DiagLine[0] != 0) {
+    ChGfxTextCenter (C, H * 50u / 100u, H / 160u + 1u, CH_BM_RGB_EDGE, DiagLine);
+  }
 
   CardsTop = H * 54u / 100u;
   CardH    = H * 7u / 100u;
@@ -538,6 +543,7 @@ STATIC VOID ChBmRunGraphics (VOID)
   BOOLEAN HaveKeys, KeyFired;
   CHAR8 Info[112];
   CHAR8 Err[64];
+  CHAR8 DiagLine[56];
   UINT8 Pkt, Gen[CH_COMBINED_GEN_BYTES];
   UINT64 Seq;
   UINTN Slot;
@@ -546,6 +552,7 @@ STATIC VOID ChBmRunGraphics (VOID)
   EFI_INPUT_KEY Key;
 
   Err[0] = 0;
+  DiagLine[0] = 0;
 
   Status = ChGfxInit (&C);
   if (EFI_ERROR (Status)) {
@@ -578,24 +585,24 @@ STATIC VOID ChBmRunGraphics (VOID)
   }
   (VOID)Gen; (VOID)Parsed;
 
-  /* 诊断（真机 2026-12-27）：ufs_hc=0 时全链看不见盘，但本机键盘不可用、
+  /* 诊断（真机 2026-12-27/28 两轮实测）：ufs_hc=0 时全链看不见盘，但本机键盘不可用、
    * 进不了 Shell 敲 dut，也没有串口通道。CaiHongUfsHc 把 (步数,返回码) 写进
-   * EmuVariable RAM 信箱（ChUfsDiag.h），这里直接借菜单信息行上屏——
-   * 一张照片即可判读，跨断电自清不留残留。 */
+   * EmuVariable RAM 信箱（ChUfsDiag.h），这里直接上屏——一张照片即可判读，
+   * 跨断电自清不留残留。05:48 首版把 " | UFS step=..." 拼进 Info 行，结果整行
+   * 居中且超长，左右两头被屏宽裁掉（照片只看得见中段）——改为独立 DiagLine
+   * 短行单独一行居中绘制，长度 ≤ 屏宽一半，保证数值完整可见。 */
   {
     CH_UFS_DIAG  UfsDiag;
     UINTN        UfsSz = sizeof (UfsDiag);
     EFI_STATUS   UfsSt;
-    CHAR8        UfsTag[48];
 
     UfsSt = gRT->GetVariable (
                   CH_UFS_DIAG_VAR_NAME, &gEfiGlobalVariableGuid, NULL, &UfsSz, &UfsDiag);
     if (!EFI_ERROR (UfsSt) && (UfsSz == sizeof (UfsDiag)) && (UfsDiag.Magic == CH_UFS_DIAG_MAGIC)) {
-      AsciiSPrint (UfsTag, sizeof (UfsTag), " | UFS step=%u st=%r", UfsDiag.Step, UfsDiag.Status);
+      AsciiSPrint (DiagLine, sizeof (DiagLine), "UFS step=%u st=%r", UfsDiag.Step, UfsDiag.Status);
     } else {
-      AsciiSPrint (UfsTag, sizeof (UfsTag), " | UFS diag=%r", UfsSt);
+      AsciiSPrint (DiagLine, sizeof (DiagLine), "UFS diag=%r", UfsSt);
     }
-    AsciiStrCatS (Info, sizeof (Info), UfsTag);
   }
 
   Timeout = PcdGet16 (PcdPlatformBootTimeOut);
@@ -611,7 +618,7 @@ STATIC VOID ChBmRunGraphics (VOID)
     }
   }
 
-  ChBmRender (&C, Items, Count, Selected, DefaultIdx, Ticks, Info, Err);
+  ChBmRender (&C, Items, Count, Selected, DefaultIdx, Ticks, Info, DiagLine, Err);
 
   for (;;) {
     if (TimerEvent != NULL) {
@@ -664,7 +671,7 @@ STATIC VOID ChBmRunGraphics (VOID)
         Ticks = (Timeout > 0) ? (INTN)Timeout * 10 : -1;
       }
     }
-    ChBmRender (&C, Items, Count, Selected, DefaultIdx, Ticks, Info, Err);
+    ChBmRender (&C, Items, Count, Selected, DefaultIdx, Ticks, Info, DiagLine, Err);
   }
 
 Exit:

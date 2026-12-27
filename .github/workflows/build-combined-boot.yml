@@ -3,8 +3,7 @@ name: build-combined-boot
 # 合体 BOOT：原厂 Android 内核（一字节不改）+ 请求页 + 选择器 + Mu BootShim + 我们的 FD，
 # 全部落在原厂 boot 分区镜像的零填充区，只放大 boot 头的 kernel_size。
 # 刷这一次之后，切系统不再需要电脑：默认项就是 boot 分区里那 4 KiB 请求页
-# （文件偏移随各自 boot 内核 image_size 走：本机 boot_a 基线 = 0x23E1000 = 扇区 73480；
-#  上游原记录 0x23F1000 / 扇区 73608 是 ABC9118 那颗 boot 的值。2026-12-23 实测 Android 裸写可用且可无痕还原）。
+# （文件偏移 0x23F1000 = 扇区 73608，2026-12-23 实测 Android 裸写可用且可无痕还原）。
 #
 # 原厂 boot 以 xz（9.87 MiB）入库，绕开 GitHub 单文件 100 MiB 限制；
 # 192 MiB 产物只走 artifact，不入库。
@@ -152,6 +151,18 @@ jobs:
                OUT="${RUNNER_TEMP}/selout_probe" SEL_KEYS=0 SEL_PROBE=1 \
                REQ_KREL="$REQ_KREL" SEL_KREL="$SEL_KREL" \
                SHIM_KREL="$SHIM_KREL" ANDROID_STEXT="$ANDROID_STEXT"
+      - name: Build keys-nowin diagnostic selector (N3)
+        run: |
+          make -C tools/combined-boot/selector \
+               OUT="${RUNNER_TEMP}/selout_keys_nowin" SEL_KEYS=1 SEL_WINDOW=0 \
+               REQ_KREL="$REQ_KREL" SEL_KREL="$SEL_KREL" \
+               SHIM_KREL="$SHIM_KREL" ANDROID_STEXT="$ANDROID_STEXT"
+      - name: Build keys-novbar-nowin diagnostic selector (N3)
+        run: |
+          make -C tools/combined-boot/selector \
+               OUT="${RUNNER_TEMP}/selout_keys_novbar" SEL_KEYS=1 SEL_WINDOW=0 SEL_NOVBAR=1 \
+               REQ_KREL="$REQ_KREL" SEL_KREL="$SEL_KREL" \
+               SHIM_KREL="$SHIM_KREL" ANDROID_STEXT="$ANDROID_STEXT"
 
       - name: Assemble variants
         run: |
@@ -183,17 +194,31 @@ jobs:
             --selector "${RUNNER_TEMP}/selout_nokeys/selector.bin" --default uefi \
             --out out/caihong-combined-default-uefi-nokeys.img \
             --json-out out/caihong-combined-default-uefi-nokeys.json
-          # 回程二分件（2026-12-26 本机实测驱动）：target=0 + 无按键窗口选择器。
-          # 现象：default-android（keys 件，target=0）刷入后定屏挂死 2/2，而 append
-          # （code1 不改）25 秒正常进安卓 => 挂在 selector_main 的「跳回原厂内核」分支。
-          # 此件走 #else 纯 jump（零 SP/零 VBAR/零 SPMI）：
-          #   能进安卓 => 崩在 keys 件的 arm_protection/disarm 收尾或 x4 未清；
-          #   仍挂死 => 崩在 base + ANDROID_STEXT 目标本身（口径/基址），与保护窗无关。
+          # N2 二分件（批 #141）：nokeys 选择器 + 默认 Android。
+          # 与 default-android（keys 件）唯一差异=选择器不含 SPMI/VBAR/保护窗。
+          #   能进安卓 => 挂死点在 keys 件的 SP/VBAR/保护窗收尾（N1 嫌疑①②）；
+          #   仍挂   => 问题在 base+ANDROID_STEXT 目标本身（口径/基址，候选③）。
+          # 一次 CI 定性，不需要键盘、不需要新硬件、不需要反复刷机。
           python3 tools/combined-boot/combine_caihong_boot.py request \
             --stock work/boot_b_stock.img --fd "$FD" --shim work/caihong_bootshim.bin \
             --selector "${RUNNER_TEMP}/selout_nokeys/selector.bin" --default android \
             --out out/caihong-combined-default-android-nokeys.img \
             --json-out out/caihong-combined-default-android-nokeys.json
+          # N3 诊断件（批 #142）：keys 件 + 窗体摘除（SEL_WINDOW=0）。
+          #   能进安卓 => 逃逸窗 SPMI 轮询毒化 stext 跳转态（领先假设）；
+          #   仍挂   => 毒物在 arm/disarm/restore 链或 fallthrough 组合。
+          python3 tools/combined-boot/combine_caihong_boot.py request \
+            --stock work/boot_b_stock.img --fd "$FD" --shim work/caihong_bootshim.bin \
+            --selector "${RUNNER_TEMP}/selout_keys_nowin/selector.bin" --default android \
+            --out out/caihong-combined-default-android-keys-nowin.img \
+            --json-out out/caihong-combined-default-android-keys-nowin.json
+          # N3 二阶：再摘 VBAR 武装/解除（SEL_NOVBAR=1；保留 SP 槽+私有栈+清零+restore）。
+          #   nowin 能进而此件挂 => VBAR 劫持链；两件都挂 => SP 槽/私有栈/restore 链。
+          python3 tools/combined-boot/combine_caihong_boot.py request \
+            --stock work/boot_b_stock.img --fd "$FD" --shim work/caihong_bootshim.bin \
+            --selector "${RUNNER_TEMP}/selout_keys_novbar/selector.bin" --default android \
+            --out out/caihong-combined-default-android-keys-novbar.img \
+            --json-out out/caihong-combined-default-android-keys-novbar.json
           # 写探针件：与 23a727e 可用 nokeys 唯一差异 = 一条 str 到槽内零区。
           # 进 Windows => 本阶段可写，v3 死于 VBAR 劫持；900E => store 即死。
           python3 tools/combined-boot/combine_caihong_boot.py request \
@@ -212,7 +237,7 @@ jobs:
             echo "- 原厂基线 sha256：\`$(sha256sum work/boot_b_stock.img | cut -d' ' -f1)\`"
             echo "- UEFI 来源：build-uefi run \`$UEFI_RUN_ID\`"
             echo "- default_system 输入：\`${{ github.event.inputs.default_system }}\`（仅记录；android/uefi 两变体均产出）"
-            echo "- 请求页：boot 分区文件偏移 \`$(printf '0x%X' $(( ${REQ_KREL:-0} + 0x1000 )))\`（扇区 \`$(( (${REQ_KREL:-0} + 0x1000) / 512 ))\`，4 KiB）——固件头 CombinedBoot.h 的 CH_COMBINED_REQ_LBA 必须与之一致"
+            echo "- 请求页：boot 分区文件偏移 \`0x23F1000\`（扇区 \`73608\`，4 KiB）"
             echo ""
             echo '| 变体 | code1 行为 | 用途 |'
             echo '|---|---|---|'
@@ -220,9 +245,11 @@ jobs:
             echo '| uefi-always | 直跳 BootShim | 验证 FD 从合体位置能起来 |'
             echo '| default-android | 跳选择器 | 默认 Android；开机 3 秒内按住音量下/电源 = 本次 UEFI→Windows（翻转，不持久） |'
             echo '| default-uefi | 跳选择器 | 默认进 UEFI→Windows；开机 3 秒内按住音量下/电源 = 本次回 Android（翻转，不持久） |'
-          echo '| default-uefi-nokeys | 跳选择器（无按键代码） | 900E 二分诊断件：此件正常而 default-uefi 崩 => 按键窗口问题 |'
-          echo '| default-android-nokeys | 跳选择器（无按键代码） | 回程二分件：此件进安卓而 default-android 挂 => keys 件收尾问题；仍挂 => ANDROID_STEXT 目标本身 |'
-          echo '| probwrite | 跳选择器（仅多一条 str） | 写探针：进 Windows => 可写、v3 死于 VBAR；900E => 本阶段 store 即死，选择器转无栈 asm |'
+            echo '| default-uefi-nokeys | 跳选择器（无按键代码） | 900E 二分诊断件：此件正常而 default-uefi 崩 => 按键窗口问题 |'
+            echo '| default-android-nokeys | 跳选择器（无按键代码） | N1 二分件：nokeys+默认 Android；能进=keys 保护窗收尾嫌疑，仍挂=STEXT 目标口径嫌疑 |'
+            echo '| default-android-keys-nowin | 跳选择器（keys 件无窗体） | N3 一阶：摘 SPMI 逃逸窗；能进=窗体 SPMI 轮询毒化跳转态，仍挂=arm/disarm/restore 链 |'
+            echo '| default-android-keys-novbar | 跳选择器（keys 件无窗体无 VBAR） | N3 二阶：再摘 VBAR 武装；nowin 能进而此件挂=VBAR 劫持链，两件都挂=SP 槽/私有栈/restore 链 |'
+            echo '| probwrite | 跳选择器（仅多一条 str） | 写探针：进 Windows => 可写、v3 死于 VBAR；900E => 本阶段 store 即死，选择器转无栈 asm |'
             echo ""
             echo "一次性刷写（需电脑）：\`fastboot flash boot_b caihong-combined-<变体>.img\`"
             echo ""

@@ -48,9 +48,14 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/UfsHostController.h>
 #include <Protocol/UfsHostControllerPlatform.h>
+
+#include <Guid/GlobalVariable.h>
+
+#include "../../Include/ChUfsDiag.h"
 
 //
 // 寄存器事实（证据见文件头；HCI 偏移与 IndustryStandard/UfsHci.h 一致）。
@@ -887,6 +892,38 @@ ChUfsGhWdtPing (
   DEBUG ((DEBUG_ERROR, "CaiHongUfsHc: GH_WDT_PING ret=0x%lx\n", X0));
 }
 
+// ---- 入口诊断信箱 -------------------------------------------------------------
+// 为什么走变量而不是日志：本 FD 无串口通道，DEBUG_ERROR 虽写帧缓冲，但 APRIORI
+// 期的行随后被 CaiHongDiag/菜单滚屏推出可见区（真机 2026-12-27：应用侧读到
+// ufs_hc=0 却看不到原因）。步数必须带——步 1 和步 2 都返回 EFI_NOT_READY，
+// 光看错误码分不出断在哪一环。详见 Include/ChUfsDiag.h 头注释。
+STATIC UINT32  mChUfsStep = 0;
+
+STATIC
+VOID
+ChUfsDiagWrite (
+  IN UINT32     Step,
+  IN EFI_STATUS Status
+  )
+{
+  CH_UFS_DIAG  Diag;
+
+  mChUfsStep = Step;
+  Diag.Magic  = CH_UFS_DIAG_MAGIC;
+  Diag.Step   = Step;
+  Diag.Status = Status;
+  // emu-RAM 语义：属性虽是 NON_VOLATILE，但 PcdEmuVariableNvModeEnable=TRUE
+  // （caihong.dsc:114）下只活在本次启动，跨断电自动消失，不在盘上留垃圾。
+  // 写失败本身不该阻断启动，故忽略返回码。
+  gRT->SetVariable (
+         CH_UFS_DIAG_VAR_NAME,
+         &gEfiGlobalVariableGuid,
+         EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
+         sizeof (Diag),
+         &Diag
+         );
+}
+
 STATIC EFI_STATUS
 ChUfsStart (
   OUT EFI_HANDLE *UfsControllerHandle
@@ -900,6 +937,7 @@ ChUfsStart (
     return EFI_INVALID_PARAMETER;
   }
 
+  mChUfsStep = 1;
   // 1. UFS GDSC must be on (ABL left it on); unhide the AHB clock if HW_CTL halted.
   Gdsc = MmioRead32 ((UINTN)CH_GCC_UFS_GDSC);
   if ((Gdsc & BIT31) == 0) {
@@ -922,6 +960,7 @@ ChUfsStart (
     return EFI_NOT_READY;
   }
 
+  mChUfsStep = 2;
   // 2. Controller must be enabled and ready (ABL left it so).
   Hce = MmioRead32 ((UINTN)(CH_UFS_MMIO_BASE + CH_HC_HCE));
   Hcs = MmioRead32 ((UINTN)(CH_UFS_MMIO_BASE + CH_HC_HCS));
@@ -929,6 +968,7 @@ ChUfsStart (
     return EFI_NOT_READY;
   }
 
+  mChUfsStep = 3;
   // 3. apps_smmu bypass for UFS SID 0x60 (identity DMA addressing).
   Status = ChUfsSetupSmmuBypass ();
   if (EFI_ERROR (Status)) {
@@ -946,6 +986,7 @@ ChUfsStart (
     }
   }
 
+  mChUfsStep = 4;
   // 4. Quiesce before any OS runs.
   Status = gBS->CreateEvent (
                   EVT_SIGNAL_EXIT_BOOT_SERVICES,
@@ -959,6 +1000,7 @@ ChUfsStart (
     return Status;
   }
 
+  mChUfsStep = 5;
   // 5. Wake the UFS device from ABL's PowerDown (0x33) to Active (0x11).
   Status = ChUfsWakeFromPowerDown ();
   if (EFI_ERROR (Status)) {
@@ -966,6 +1008,7 @@ ChUfsStart (
     return Status;
   }
 
+  mChUfsStep = 6;
   // 6. Publish HC + platform protocols + controller device path, then connect
   //    (UfsPassThruDxe binds via gEdkiiUfsHostControllerProtocolGuid).
   Status = gBS->InstallMultipleProtocolInterfaces (
@@ -1008,7 +1051,12 @@ CaiHongUfsHcEntry (
   EFI_HANDLE ControllerHandle = NULL;
   (VOID)ImageHandle; (VOID)SystemTable;
 
+  // 先落"进了入口"的标记：若应用侧读到 step=0 / status=EFI_NOT_STARTED，
+  // 说明本函数没能返回（中途异常），与"某一步正常失败"是两回事。
+  ChUfsDiagWrite (0, CH_UFS_DIAG_ENTERED);
+
   Status = ChUfsStart (&ControllerHandle);
   DEBUG ((DEBUG_ERROR, "CaiHongUfsHc: start %r (handle 0x%p)\n", Status, ControllerHandle));
+  ChUfsDiagWrite (mChUfsStep, Status);
   return EFI_SUCCESS;
 }

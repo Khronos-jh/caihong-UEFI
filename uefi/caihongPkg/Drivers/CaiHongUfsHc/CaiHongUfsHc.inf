@@ -36,8 +36,12 @@
   MemoryAllocationLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib   # 入口诊断信箱（gRT->SetVariable，见 Include/ChUfsDiag.h）
 
 [Protocols]
   gEfiDevicePathProtocolGuid
   gEdkiiUfsHostControllerProtocolGuid
   gEdkiiUfsHcPlatformProtocolGuid
+
+[Guids]
+  gEfiGlobalVariableGuid        ## CONSUMES (诊断信箱的变量命名空间)

@@ -68,6 +68,41 @@
 extern EFI_GUID  gEdkiiUfsHostControllerProtocolGuid;
 
 #include "../../Include/CombinedBoot.h"
+#include "../../Include/ChUfsDiag.h"
+
+/**
+  打印 CaiHongUfsHc 的入口诊断信箱（步数 + 返回码）。
+
+  必须在 ChLocateBootParts 的【提前返回路径】上也调用：bio=0 时函数在
+  LocateHandleBuffer(Not Found) 处就 return 了，末尾汇总行根本不执行
+  ——真机 2026-12-27 的照片正是这条路径（只见 LocateHandleBuffer Not Found，
+  没有 handles=/gptdisks= 汇总行）。
+**/
+STATIC
+VOID
+ChPrintUfsDiag (
+  VOID
+  )
+{
+  CH_UFS_DIAG  Diag;
+  UINTN        Sz = sizeof (Diag);
+  EFI_STATUS   S;
+
+  S = gRT->GetVariable (
+           CH_UFS_DIAG_VAR_NAME,
+           &gEfiGlobalVariableGuid,
+           NULL,
+           &Sz,
+           &Diag
+           );
+  if (!EFI_ERROR (S) && (Sz == sizeof (Diag)) && (Diag.Magic == CH_UFS_DIAG_MAGIC)) {
+    // step=0 且 st=EFI_NOT_STARTED => 驱动进了入口但没返回（中途异常）；
+    // 驱动句柄压根没出现（本行报 not found）=> 镜像没被派发，属 FV/APRIORI 问题。
+    Print (L"CH SD: ufs entry step=%u st=%r\n", Diag.Step, Diag.Status);
+  } else {
+    Print (L"CH SD: ufs entry diag not found (%r)\n", S);
+  }
+}
 
 #define CH_SETDEFAULT_MAX_DISKS     8
 #define CH_SETDEFAULT_MAX_PARTS     16
@@ -642,6 +677,7 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &HandleCount, &Handles);
   if (EFI_ERROR (Status)) {
     Print (L"CH SD: LocateHandleBuffer %r\n", Status);
+    ChPrintUfsDiag ();      // 提前返回路径上也要出这一行，否则永远看不到断点
     return Status;
   }
 
@@ -762,6 +798,7 @@ STATIC EFI_STATUS ChLocateBootParts (OUT CH_BOOT_PART *Parts, OUT UINTN *PartCou
     Print (L"CH SD: first gpt bs=%u n=%u esz=%u lastblk=%Lu\n",
            FirstBs, FirstN, FirstEsz, FirstLast);
   }
+  ChPrintUfsDiag ();
   return (*PartCount > 0) ? EFI_SUCCESS : EFI_NOT_FOUND;
 }
 

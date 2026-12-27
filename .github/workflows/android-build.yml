@@ -8,7 +8,7 @@ name: android-build
 #     不接力触发（跨产物依赖一律 gh run download）。
 #  ② runner：ubuntu-24.04 钉版。
 #  ③ 依赖：Android SDK/cmdline-tools 不可 apt 获取 → Google 官方渠道
-#     dl.google.com（政策 3 新接口点，批 #142 拍板项②用户已许可）；Gradle 8.12
+#     dl.google.com（政策 3 新接口点，批 #142 拍板项②用户已许可）；Gradle 9.5.0
 #     由入库 wrapper 自举（gradle/wrapper/gradle-wrapper.properties 钉
 #     distributionUrl=services.gradle.org 官方渠道；拍板项③=B：wrapper 4 件
 #     入库，CI 直接 ./gradlew，不另行下载发行版生成）；JDK 走
@@ -21,6 +21,173 @@ name: android-build
 # 边界：0.1 唯一权限 INTERNET（连接探针刚需，用户 2026-12-27 指示）；root 探针
 # 走运行时 su 授权框（无 manifest 权限声明）；分区探针零权限；写操作面仍零
 # （刷写向导 Noop mock + 15s 确认双闸）。
+# 修复记录（CI 首跑 run 52048889287 抓）：job 级 env 引用 ${{ runner.temp }}
+# 非法（runner context 仅 step 级可用，GitHub 报 "Unrecognized named-value:
+# 'runner'"）→ ANDROID_SDK_ROOT 下移至 SDK 步的 step env。
+# 修复记录 2（CI 第二轮 run 52049649045 抓）：coui 2.3.0 AAR metadata
+# minCompileSdk=37（全版本线 1.0.0→2.3.0 实证）与工程 compileSdk 35 冲突
+# （checkDebugAarMetadata 11 issues）→ 工具链升代批：AGP 9.3.3（内建 Kotlin
+# 2.2.10，kotlin-android 插件移除）/ Gradle wrapper 9.5.0 / compileSdk 37 /
+# Compose 全线 1.11.1（对齐 coui POM 传递 foundation 1.11.1）/
+# activity-compose 1.13.1 / SDK 步 platforms;android-37 + build-tools;36.0.0。
+# 修复记录 3（CI 第三轮 run 52052779434 抓）：platforms;android-37 包 ID 不
+# 存在——从 API 37 起 Google 只发布 major.minor 形态 ID（android-37.0/37.1…），
+# 裸 major ID 在 stable/canary 全渠道不可见（YAPT issue #548 与 VirtualClubs
+# PR #54 双实证；compileSdk=37 整数由 AGP 自动解析到 minor platform，只装
+# android-37.0 即可）。SDK 步包 ID 改 platforms;android-37.0
+# （build-tools;36.0.0 与 cmdline-tools 11076708 钉不变——第二轮已实证可装包）。
+# 修复记录 4（CI 第四轮 run 52054257105 抓）：:app:compileDebugKotlin FAILED——
+# coui 2.3.0 aar 与传递 kotlin-stdlib 2.4.10 的 Kotlin metadata 版本高于 AGP
+# 9.3.3 内建编译器下限 2.2.10（"compiled with an incompatible version of
+# Kotlin" hard fail，连锁 Unresolved reference 全 coui 符号）。修复=AGP 9 官方
+# override 路径：根 buildscript classpath pin kotlin-gradle-plugin:2.4.10
+# （AGP 9 文档：更新 KGP 须经顶层 buildscript classpath 声明）+ compose 编译
+# 器插件同线升 2.4.10（KGP/compose 同版本发布纪律；2.4.10 marker 存在性
+# Maven Central 实证）。消费方编译器 >= coui 编译基线 2.4.10 即读 metadata。
+# 修复记录 5（CI 第六轮 run 52055828947 抓）：KGP 2.4.10 override 生效
+# （metadata 错误消失），新形态=Unresolved reference 'material3'（源码 import
+# androidx.compose.material3 但工程未声明 material3 坐标——coui 文档「宿主自备
+# Material3」；staging 依赖面缺口）+ 连锁 PreferenceCategory/SnackbarHostState/
+# entryTile receiver mismatch。依赖图实证（coui-ui/coui-core POM）：coui 传递
+# JB 系 foundation 1.11.1（coui-ui compile 层 + coui-core runtime 层）与
+# material3-window-size-class 1.9.0（二级传递 JB runtime/ui 1.9.1）——与宿主
+# androidx 系同包名同类 duplicate（D8 必挂）。修复=口径 2：①coui 三坐标
+# exclude(group="org.jetbrains.compose") 全组一刀切（window-size-class 随排，
+# 源码不消费其 API）②补 androidx.compose.material3:material3:1.4.0（其 compose
+# 依赖线 1.8/1.9 低于工程钉 1.11.1，仲裁向上无漂移；1.5.0 会拉 compose 1.12.0
+# 全线，不取）③补 runtime/runtime-saveable 1.11.1 显式钉（仲裁透明）。
+# 修复记录 6（CI 第七轮 run 52057167630 抓）：KGP 2.4.10 生效后新形态=
+# material3 符号已解析，但 SnackbarHostState Argument type mismatch +
+# PreferenceCategory/LineSeg unresolved + @Composable 退化错。POM 全链实证
+# （maven central + google maven）：①coui 编译基线=JB Multiplatform 1.11.1
+# 全家（其官方 libs.versions.toml 逐字）②JB material3 1.9.0 的 runtime 内核
+# =androidx material3 1.4.0（JB 件=KMP 包装坐标）③coui 编译期 SnackbarHostState
+# 签名线=1.4.0（JB window-size 1.9.0→内核 androidx window-size 1.4.0→
+# material3 1.4.0 [compile] 传递链）④material3 1.4.0 自身传递 foundation
+# 1.8.1/ui 1.8.2/runtime 1.9.0。根因=口径 2 的 exclude(org.jetbrains.compose)
+# 全组一刀切把 JB window-size-class 1.9.0 连同其 androidx 1.4.0 内核一起剪掉
+# →coui 组件类的 window-size 引用缺失→连锁误报。修复=口径 2′：排除面精确化
+# 为 JB 基础线组（foundation/runtime/ui+animation/material/material3 保险组）
+# configurations.all 级递归排除（不漏 coui-core/icons 二级传递）；androidx
+# window-size-class 1.4.0 内核宿主显式钉单份补位；coui 三坐标免 exclude
+# （navigationevent/materialKolor/kotlin-stdlib 2.4.10 功能传递保留）。
+# 运行时 ui/runtime 仲裁 1.11.2（navigationevent 传递，与 coui 编译期
+# classpath 形态一致）。
+# 修复记录 7（CI 第八轮 run 52059194305 抓）：依赖图全通后剩余=源码级 coui
+# 2.3.0 API 形态假设错误（官方源签名/example demo/aar 类清单/编译器候选声明
+# 全链实证）：①SnackbarHostState 双类型分裂（ShellApp 用 coui basic 自有类，
+# 各屏参数 import androidx.material3 类→双向 Argument type mismatch；coui
+# basic.SnackbarHostState 类文件 aar 实证）②PreferenceCategory 四文件 import
+# 错包（basic→应 preference；preference 包 PreferenceCategoryKt 实证）
+# ③FlashWizard 漏 import PartitionLineView/LineSeg（自造连锁 unresolved）
+# ④NavigationBar items/selected/onClick 形态不存在（源签名=content lambda
+# +NavigationBarItem 循环）⑤Checkbox 无 checked/onCheckedChange（源签名=
+# state: ToggleableState+onClick）⑥TextButton 无 content 尾随参数（签名
+# text/onClick/modifier…；尾随 lambda 落位失败连锁报 Indication?）
+# ⑦HomeScreen 裸用 extended 图标（真实形态=COUIIcons 对象扩展属性
+# val COUIIcons.VerticalSplit: ImageVector——编译器候选声明原文实证）。
+# 修复=源码返工批（用户裁定 A）：全工程 SnackbarHostState 统一 coui basic
+# 自有类型；错包 import 修正（ManageScreen 重复坏 import 行删除）；
+# NavigationBar 改 content-lambda 形态；Checkbox 改 state/onClick；
+# TextButton 具名 onClick；图标改 COUIIcons.X 形态；FlashWizard 补两 import。
+# staging 与 gen 脚本不动（返工结论另回分对话）。
+# 修复记录 8（CI 第十一轮 run 52062424876 闭环 SUCCESS）：第十轮源码返工后
+# 剩余 @Composable context 违规三类全修——①stringResource 在非 Composable
+# lambda 内调用（TextButton onClick 1 处+协程 launch 回调 7 处）：模板文案
+# 预提 @Composable 作用域+闭包捕获（FlashWizardScreen about_demo_text/
+# MirrorProbePanel×3/RootProbePanel×3/GptProbePanel parse_fail）②remember{
+# COUIScrollBehavior(rememberTopAppBarState())} 非法（coui basic/TopAppBar.kt
+# 源实证两工厂均 @Composable 且 COUIScrollBehavior 内部自带 remember
+# (state,...)）：去 remember 变量改 TopAppBar scrollBehavior 参数位内联构造
+# （调研文档 UI-DESIGN-TABLET 记载形态+PartitionScreen/FlashWizardScreen
+# 同形态未报错实证）③PartitionScreen remember(allRows){...segColor()}
+# （segColor @Composable）：去 remember 直接 map。第十一轮全绿：单测 5/5+
+# assembleDebug+artifact caihong-app-shell-debug 上传。flash-app 0.1 CI 线
+# 闭环（共十一轮：52048889287→52062424876）。
+ # 修复记录 14（v0.2 批 B 首页闭环，2026-12-27 深夜，CI 轮 27–38 收敛；run 52110145644
+ # SUCCESS @6f7338a；23 测试+双构建+artifact）：交付=首页迁移（折叠大标题+root 徽标+刷新
+ # header 动作；≥720dp 双栏/窄窗堆叠；自绘 donut 点按段高亮+中心详情+四组图例+等宽数字；
+ # GPT 口径读数；诊断 footer；读数单源 HomeReadings；HomeMath 纯函数+8 JVM 测试；
+ # GlasmioCard+StaggerItem）。修复链：轮 27=上游 stripped icons .module 把 material-icons-extended
+ # 声明 runtime-only（api 面漏列）→显式依赖；轮 28=Icons.Default.Construct 非成员（工具图
+ # 标=Build）+Image 命名参数解析坑（miuix 传递带入 material 主件致 material.Image 与
+ # foundation.Image 重载共存）→位置参数；轮 29=DonutView 旧版类型/语法错→全文重写；轮 30=
+ # HomeScreen 群错（material.Icon 不在 classpath→foundation.Image 路线；Int/Float 字面量；
+ # 字符串键复用；DonutView centerContent 非尾随=lambda 错位→移尾）；轮 31=HomeMathTest 自然
+ # 语言函数名带空格（非法标识符）→蛇形；轮 32=alignLiveSizes 双重 13 行门去门（通道判定归
+ # LivePartitionSource 单源）+donut Windows 断言 100GiB+16MiB 口径修正；轮 33=回落测试与
+ # 去门矛盾→改 empty-live 守卫；轮 35=HomeReadings 调已删 BuildPropSource.read()→属性通道；
+ # 轮 37=signingConfigs create('debug') 撞 AGP 自动配置→getByName 覆盖。真机侧（adb 自测+
+ # 用户值守）：app uid cat build.prop=SELinux Permission denied（批 1 世界可读假设推翻→
+ # SystemProperties 反射）；ro.vendor.product.oem app 属性区不可见（run-as 空 vs shell
+ # OPD2404→RootCommand.GetpropOem root 通道补读+形态守卫测试）；ESP/Windows 索引 15/17；
+ # 顶部 statusBarsPadding 留白；持久 debug keystore 入库（消重装重授权循环）。
+ # 修复记录 13（v0.2 批 B1，2026-12-27，图标面约束实证）：stripped glasmio-icons（仅 23 类，
+ # SFCompose 字形资产 sfc 全剔）下 SfIconContent 链对 resolver 未命中符号走
+ # rememberSfComposeGlyph→GlasmioSfComposeAssets.resolveName→assets.open(names.sfc)=
+ # FileNotFoundException 首帧崩；自定义 resolver 未命中符号同样落此链（resolver 仅命中时
+ # 短路）。处置=D2-B 落地形态修正：壳/自绘图标用 material-icons-extended 向量直接渲染
+ #（Icons.Default 五目的地 Home/Layers/Download/Construct/Settings+foundation.Image/
+ # rememberVectorPainter/ColorFilter.tint），GlasmioIconProvider/resolver 路线与组件内部
+ # SfIcon 面（ListRow systemName/菜单/TabBar/溢出）整体规避，批 C/D 组件首用前逐组件扫
+ # 执行路径（蓝图 R12）；PullToRefreshBox 与 ContentUnavailableView 加载变体同批规避
+ #（引用 ui 发布面缺失类）。
+ # 修复记录 12（v0.2 批 A 热修轮，2026-12-27，CI 轮 21：52094074677 debug+单测绿/release 审计步红 @8a2fdc2）：
+ # ①真机闪退根因实证（用户报「闪退打不开」）=上游 Glasmio 0.1.7 打包缺陷：scaffold 7 类+ui 21 类字节码
+ # 引用 SfIcon/GlasmioIconResolver（icons 模块类），两 .module 漏列 glasmio-icons 且 AAR 未重定位该类
+ # →消费者首帧 NoClassDefFoundError（壳首帧 AdaptiveNavigationScaffold→GlassBottomBar/Sidebar→SfIcon）。
+ # 修复=D2-B 修正落地：消费本地 stripped glasmio-icons 0.1.7（flash-app/repo/ 同 D4 手法；23 类 0.24MB；
+ # SF Symbols 几何 assets ~70MB sfc+Apple 美术品 res 全剔；pom/module 逐字复制中央；默认
+ # MaterialGlasmioIconResolver 以 material-icons-extended 向量兜底渲染符号名——正合 D2-B 精神，批 B 换
+ # 我方自有向量 resolver）。②体积口径（用户裁定 30MB）：release R8 minify+shrinkResources 全绿
+ # （49 tasks executed 首轮即过——glass consumer proguard.txt 自动合并生效）；ndk abiFilters arm64-v8a
+ # （glass .so 1.36MB→0.39MB；libandroidx.graphics.path.so 同过滤）；debug 件 91.56MB=未优化形态不承诺。
+ # ③轮 21 release 审计步红根因=无 signingConfig 时 AGP 9 assembleRelease 不产出 APK（ls release/ 目录
+ # 不存在，BUILD SUCCESSFUL 49 tasks 实证 R8 过）——修复=release 复用 debug 签名（Glasmio sample demo
+ # 件同范式），审计件可直接装机。轮 22=assembleRelease 再绿（50 tasks，签名生效+R8 全过）
+ # 但审计步仍红=步内 ls 路径翻倍（job working-directory=flash-app，ls flash-app/app/...=
+ # flash-app/flash-app/... 不存在；BUILD SUCCESSFUL 实证构建面全过）——审计步改 find 相对
+ # 路径+无件 fail-fast。轮 23 SUCCESS @2408014（run 52095627914：单测+debug+release+R8 全绿；
+ # release 件 du -m=3MB；debug artifact 19.93MB；闪退修复件=artifact 17970542875）。
+ # 修复记录 11（v0.2 批 A 闭环，2026-12-27，CI 轮 15–19：52087657300/52088024896 fail→
+ # 52088503255 SUCCESS @26353b7→52089153633 fail（settings 脚本）→52089326702 SUCCESS
+ # @e4d41509；12 单测+assembleDebug+artifact caihong-app-shell-debug）：批 A=coui→Glasmio
+ # 迁移基线升代+自适应空壳+D4 剥离。轮 15=LocalGlassColors import 路径（符号在 core
+ # GlassTokens.kt 非 glass 包根，sample wildcard core.* 掩盖）；轮 16=ShellApp 漏 fillMaxWidth
+ # import+GlasmioActivityIndicator 0.1.7 AAR 无此类（发布面滞后源码 main；ProgressView 仅
+ # determinate→GateChecking material3 CircularProgressIndicator 过渡，风险 R10 入蓝图）；
+ # 轮 18=D4 本地 repo settings 脚本编译错（rootProject.file() settings 委托不可用→
+ # rootDir.resolve("repo")）。D4=flash-app/repo/ 本地 maven 托管 stripped glasmio-ui
+ # 0.1.7（tapback webp×6 剔除=Apple 美术品未引用面，aar 4.46→2.26MB；pom/module 逐字
+ # 复制中央；同坐标本地优先；icons AAR 不消费=D2-B）。真机回归门=flash-app/README.md
+ # 批 A 装机清单 7 项。
+ # 修复记录 10（v0.2 批 A，2026-12-27，coui→Glasmio 迁移基线升代批）：批 1 coui 壳
+ # 真机翻车（滑动失效/错位/控件显示错误）后用户裁定弃 coui 全家桶改拆 Glasmio
+ # 0.1.7（iOS 27 Liquid Glass 独立复刻，Apache-2.0，Maven Central suffix-less 坐标）。
+ # 基线升代对齐 Glasmio 编译基线：minSdk 29→31（其硬下限）/ compileSdk 37→37.1
+ # （release(37){minorApiLevel=1} DSL，本步 platforms;android-37.1）/ KGP 2.4.10→
+ # 2.4.21 / AGP 9.3.3→9.4.1 / Gradle wrapper 9.5.0→9.6.0 / CI JDK 17→21（其 class
+ # 文件 65）/ compose 全线 1.11.1 钉解除随 compose-bom 2026.09.00 仲裁（其 .module
+ # endorseStrictVersions）/ coui 四坐标全撤+JB compose 排除面拆除（Glasmio 纯
+ # androidx 系）/ 依赖换 glasmio-scaffold+preference 0.1.7（ui/core/glass 传递）。
+ # 图标=D2-B 自有向量（不消费 75MB icons AAR，GlasmioIconResolver 注入）；字体=
+ # 系统排版；Apple 美术品=D4 vendored 剥离（ui AAR tapback×6）；HDR 不迁。
+ # 蓝图：工作区 分对话/调研/partition-flash-app/GLASSMIO-MIGRATION-BLUEPRINT-2026-12-27.md。
+ # 修复记录 9（v0.2 批 1，2026-12-27，CI 轮 12–14：52077694530 fail→52078983272 fail→
+ # 52079734364 SUCCESS @ebfd149；12 单测+assembleDebug+artifact caihong-app-shell-debug）：
+# v0.2 返工批 1=设计基座（designsystem：EffectLayer 效果层接缝+LocalPageBackdrop 页记录/
+# BlurProviders coui 材质模糊三提供者/MotionKit StaggerItem）+RootProbe 组件+BuildPropSource
+# （ro.build.display.id / ro.vendor.product.oem 世界可读通道）+coui-blur-android:2.3.0 新依赖
+# （aar minSdk33>工程29→manifest tools:overrideLibrary 放行，运行时 isRuntimeShaderSupported
+# 全路径门控，API<33 模糊路径类不触发）+RootGate 冷启动 root 闸（用户裁定）+ShellTopBar 凝光
+# 模糊（TopAppBarGlow，glow 非空自动抑 divider）+三态导航（Rail/FloatingNavigationBar/Auto，
+# 设置可切）+五屏 nestedScroll/pageRecorder 接线+管理模式 SegmentButton 重分组+设置白块修
+# （SidePaneLayout 壳铺 backgroundWithCard+pane 改 Card+CardListGroup+ArrowPreference）。
+# 轮 1 六编译错（emptyList infix 推断/AnimatedVisibilityScope receiver/Int-Long/深层 lambda
+# Composable 上下文/sealed-when 穷尽/误删字符串）。轮 2 两测试挂=live 读失败真根因实证：
+# 分区名 regex ^sd\d+$ 对 sda1 零匹配（缺盘字母位）→sdaPartitions 恒空→≥13 行阈值门静默
+# 吞掉→恒 fixture 回落；修=SDA_NAME_RE=^sd[a-z]\d+$ 三通道共用（proc/sysfs/by-name）+
+# 形态守卫测试+二级通道 /sys/block/sda 枚举+失败诊断计数上屏。
 # ============================================================================
 on:
   push:
@@ -47,18 +214,18 @@ jobs:
     defaults:
       run:
         working-directory: flash-app
-    env:
-      ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Android SDK (cmdline-tools, Google 官方渠道)
+        env:
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
         run: |
           # 政策 3 接口点（批 #142 拍板项②，用户已许可）：cmdline-tools 不可 apt 获取 → dl.google.com 官方渠道
           mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
@@ -67,13 +234,26 @@ jobs:
           unzip -q /tmp/cmdtools.zip -d "$ANDROID_SDK_ROOT/cmdline-tools"
           mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0"
 
       - name: Unit tests (PartitionMath 纯函数)
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
+
+      # 批 A 热修补丁（2026-12-27）：release 体积口径审计——R8 全树剪枝+资源收缩+
+      # arm64 单 ABI（用户裁定 30MB 目标）；未签名件仅作 size 审计（装机口径=debug 件）。
+      - name: Assemble release APK (R8 shrink + ABI filter, size audit)
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          # 步工作目录=flash-app（job defaults.working-directory）——轮 21/22 实证
+          # ls flash-app/app/... 路径翻倍致审计步假红（assembleRelease 本身绿）。
+          # find 相对路径+无件 fail-fast 的确定性体积审计。
+          APK=$(find app/build/outputs -name "*.apk" | head -1)
+          if [ -z "$APK" ]; then echo "::error::release APK not found under app/build/outputs"; exit 1; fi
+          ls -la "$APK"
+          du -m "$APK"
 
       - uses: actions/upload-artifact@v4
         with:

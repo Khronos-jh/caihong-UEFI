@@ -1,163 +1,357 @@
 package com.caihong.flashshell.ui.home
 
-import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.caihong.flashshell.R
-import com.caihong.flashshell.data.PartitionFixture
-import com.caihong.flashshell.engine.ProbeState
-import com.caihong.flashshell.ui.Screen
-import com.caihong.flashshell.ui.isWideWindow
-import io.github.suqi8.coui.kmp.basic.BasicComponent
-import io.github.suqi8.coui.kmp.basic.Card
-import io.github.suqi8.coui.kmp.basic.CardListGroup
-import io.github.suqi8.coui.kmp.basic.COUIScrollBehavior
-import io.github.suqi8.coui.kmp.basic.Icon
-import io.github.suqi8.coui.kmp.basic.ResponsiveGrid
-import io.github.suqi8.coui.kmp.basic.ResponsiveGridSpec
-import io.github.suqi8.coui.kmp.basic.Scaffold
-import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
-import io.github.suqi8.coui.kmp.basic.SnackbarHost
-import io.github.suqi8.coui.kmp.basic.Text
-import io.github.suqi8.coui.kmp.basic.TopAppBar
-import io.github.suqi8.coui.kmp.basic.TopTips
-import io.github.suqi8.coui.kmp.basic.rememberTopAppBarState
-import io.github.suqi8.coui.kmp.icon.extended.FileDownloads
-import io.github.suqi8.coui.kmp.icon.extended.Layers
-import io.github.suqi8.coui.kmp.icon.extended.Settings
-import io.github.suqi8.coui.kmp.icon.extended.VerticalSplit
-import io.github.suqi8.coui.kmp.preference.PreferenceCategory
+import com.caihong.flashshell.data.HomeMath
+import com.caihong.flashshell.data.HomeMath.DonutSegment
+import com.caihong.flashshell.data.PartitionMath
+import com.caihong.flashshell.ui.designsystem.StaggerItem
+import io.github.neoruaa.glasmio.core.GlassColors
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.scaffold.GlasmioPageBody
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioFlingBehavior
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderCollapseState
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
+import io.github.neoruaa.glasmio.ui.GlasmioCard
 
-import io.github.suqi8.coui.kmp.theme.COUITheme
-import io.github.suqi8.coui.kmp.utils.PercentWidthType
-import io.github.suqi8.coui.kmp.utils.percentWidth
-
+/**
+ * 首页（批 B：双栏+donut 交互化+读数单源；数据/引擎层存活件零改）。
+ *
+ * 布局（用户裁定+健康 App 参考图语言）：
+ * · 折叠大标题=设备型号（字号随 rememberGlasmioHeaderCollapseState 收缩）+系统版本副标题
+ *   +root 徽标（accent 胶囊）+刷新动作（header 行尾；PullToRefreshBox 属 R12 规避面）；
+ * · 双栏=左 Android（型号/系统版本/Android/data 可用/root 状态）右 Windows 卷
+ *   （donut+GPT 口径读数）；宽窗（≥720dp）并排、窄窗堆叠；
+ * · donut=自绘 Canvas（点按段高亮+中心详情+图例；数字等宽；GPT allocated% 总口径默认）；
+ * · 诊断 footer=通道+proc/sysfs 行数+by-name 在位+口径标注（如实，不编造）。
+ */
 @Composable
-fun HomeScreen(
-    settings: com.caihong.flashshell.ui.ShellSettings,
-    onNavigate: (Screen) -> Unit,
-    onDemo: (String) -> Unit,
-    snackbarHostState: SnackbarHostState,
-) {
-    val wide = isWideWindow()
-    val scrollBehavior = remember { COUIScrollBehavior(rememberTopAppBarState()) }
-    // 宽窗走 percentWidth 居中限宽（调研文档 §2.2 布局哲学②）
-    val cardModifier = if (wide) {
-        Modifier.percentWidth(type = PercentWidthType.CardList)
-    } else {
-        Modifier
-    }
+fun HomeScreen() {
+    var refreshKey by remember { mutableIntStateOf(0) }
+    val reading = rememberHomeReading(refreshKey)
+    val listState = rememberLazyListState()
+    val collapse by rememberGlasmioHeaderCollapseState(listState)
+    val scrollEdge by rememberGlasmioHeaderScrollEdgeState(listState)
+    val contentColor = LocalGlassColors.current.content
+    val wide = LocalConfiguration.current.screenWidthDp >= 720
 
-    Scaffold(
-        topBar = {
-            if (wide) {
-                SmallTopAppBar(title = stringResource(R.string.home_title))
-            } else {
-                TopAppBar(
-                    title = stringResource(R.string.home_title),
-                    largeTitle = stringResource(R.string.home_title),
-                    scrollBehavior = scrollBehavior,
-                )
-            }
-        },
-        snackbarHost = { SnackbarHost(state = snackbarHostState) },
+    GlasmioPageBody(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        scrollBarState = listState,
+        topBarBlurProgress = { scrollEdge },
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            state = listState,
+            flingBehavior = rememberGlasmioFlingBehavior(),
+            modifier = Modifier.fillMaxSize()
+                .glasmioHorizontalEdgeToEdge()
+                .consumeWindowInsets(padding),
+            contentPadding = glasmioHorizontalContentPadding(padding),
         ) {
             item {
-                TopTips(
-                    text = stringResource(R.string.demo_mode),
-                    modifier = Modifier.padding(bottom = 16.dp),
+                HomeHeader(
+                    reading = reading,
+                    collapse = collapse,
+                    contentColor = contentColor,
+                    onRefresh = { refreshKey++ },
                 )
             }
-
-            item {
-                PreferenceCategory(title = stringResource(R.string.home_device))
-                Card(modifier = cardModifier.padding(bottom = 16.dp)) {
-                    CardListGroup {
-                        item { BasicComponent(title = stringResource(R.string.label_model), summary = "${Build.MODEL}（Build 读数）") }
-                        item { BasicComponent(title = stringResource(R.string.label_android), summary = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})") }
-                        item { BasicComponent(title = stringResource(R.string.label_abi), summary = Build.SUPPORTED_ABIS.getOrNull(0) ?: "—") }
-                        item {
-                            BasicComponent(
-                                title = stringResource(R.string.label_root_status),
-                                summary = ProbeState.rootEvidence.ifEmpty {
-                                    stringResource(R.string.probe_root_untested)
-                                },
-                            )
+            if (reading == null) {
+                item { LoadingBlock(contentColor) }
+            } else {
+                val r = reading!!
+                item {
+                    StaggerItem(0) {
+                        if (wide) {
+                            Row(verticalAlignment = Alignment.Top) {
+                                AndroidCard(r, Modifier.weight(1f))
+                                Spacer(Modifier.width(16.dp))
+                                WindowsCard(r, Modifier.weight(1f))
+                            }
+                        } else {
+                            Column {
+                                AndroidCard(r, Modifier.fillMaxWidth())
+                                Spacer(Modifier.height(16.dp))
+                                WindowsCard(r, Modifier.fillMaxWidth())
+                            }
                         }
-                        item { BasicComponent(title = stringResource(R.string.label_model_truth), summary = PartitionFixture.Device.MODEL) }
-                        item { BasicComponent(title = stringResource(R.string.label_data_avail), summary = PartitionFixture.Device.DATA_AVAIL) }
-                        item { BasicComponent(title = stringResource(R.string.label_cpu_mem), summary = "${PartitionFixture.Device.CPU} / ${PartitionFixture.Device.MEM}") }
-                        item { BasicComponent(title = stringResource(R.string.label_byname_nodes), summary = "${PartitionFixture.Device.BY_NAME_NODES} 个（枚举交叉验证通道）") }
                     }
                 }
-            }
-            item {
-                // 型号口径（探测报告 §1.1 终裁）：Build.MODEL 读数=用户自做移植系统
-                // 属性，非硬件真值；真值=口径页写死行（上）。UI 如实双行展示。
-                TopTips(
-                    text = stringResource(R.string.device_model_reading),
-                    modifier = cardModifier.padding(bottom = 16.dp),
-                )
-            }
-
-            item {
-                PreferenceCategory(title = stringResource(R.string.home_windows_volume))
-                Card(modifier = cardModifier.padding(bottom = 16.dp)) {
-                    CardListGroup {
-                        item { BasicComponent(title = stringResource(R.string.label_total), summary = PartitionFixture.WindowsVolume.TOTAL_SUMMARY) }
-                        item { BasicComponent(title = stringResource(R.string.home_usage_summary), summary = "17.49 GB 数据 / 143.2 GB 零填（fixture）") }
-                        item { BasicComponent(title = stringResource(R.string.label_read_channel), summary = PartitionFixture.WindowsVolume.READ_CHANNEL) }
-                    }
-                }
-            }
-
-            item {
-                ResponsiveGrid(
-                    spec = ResponsiveGridSpec.Grid(childGridNumber = 2),
-                    verticalGap = 12.dp,
-                    childHeight = 96.dp,
-                    modifier = Modifier.padding(bottom = 16.dp),
-                ) {
-                    entryTile(stringResource(R.string.home_entry_partitions), VerticalSplit, onNavigate, Screen.Partition)
-                    entryTile(stringResource(R.string.home_entry_flash), FileDownloads, onNavigate, Screen.Flash)
-                    entryTile(stringResource(R.string.home_entry_manage), Layers, onNavigate, Screen.Manage)
-                    entryTile(stringResource(R.string.home_entry_settings), Settings, onNavigate, Screen.Settings)
-                }
+                item { DiagnosticFooter(r, contentColor) }
             }
         }
     }
 }
 
 @Composable
-private fun entryTile(
-    label: String,
-    icon: ImageVector,
-    onNavigate: (Screen) -> Unit,
-    target: Screen,
+private fun HomeHeader(
+    reading: HomeReading?,
+    collapse: Float,
+    contentColor: Color,
+    onRefresh: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.padding(horizontal = 4.dp),
-        onClick = { onNavigate(target) },
-        insideMargin = PaddingValues(12.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.statusBarsPadding(),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(imageVector = icon, contentDescription = null, tint = COUITheme.colorScheme.primary)
-            Text(label, style = COUITheme.textStyles.bodyS)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = reading?.model
+                    ?: if (reading == null) stringResource(R.string.home_loading) else "—",
+                style = GlasmioTheme.typography.headlineLarge,
+                color = contentColor,
+                fontSize = (28f - collapse * 10f).coerceAtLeast(18f).sp,
+            )
+            reading?.let { r ->
+                Text(
+                    text = listOfNotNull(
+                        r.systemVersion,
+                        "Android ${r.androidRelease}",
+                    ).joinToString(" · "),
+                    style = GlasmioTheme.typography.bodyLarge,
+                    color = contentColor.copy(alpha = 0.6f),
+                )
+            }
         }
+        if (reading?.rootOk == true) {
+            RootBadge()
+        }
+        IconButton(onClick = onRefresh) {
+            // foundation.Image+rememberVectorPainter（material.Icon 不在 classpath——
+            // miuix 传递不带入 material 主件，轮 30 实证；与 ShellApp 侧栏同路线）
+            Image(
+                rememberVectorPainter(Icons.Default.Refresh),
+                contentDescription = stringResource(R.string.home_refresh),
+                colorFilter = ColorFilter.tint(contentColor),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RootBadge() {
+    val colors = LocalGlassColors.current
+    Box(
+        Modifier.padding(start = 8.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.accent.copy(alpha = 0.18f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = "ROOT",
+            color = colors.accent,
+            style = GlasmioTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun AndroidCard(r: HomeReading, modifier: Modifier = Modifier) {
+    val colors = LocalGlassColors.current
+    GlasmioCard(modifier) {
+        Column(Modifier.padding(16.dp)) {
+            CardTitle(stringResource(R.string.home_device), colors)
+            ReadoutRow(stringResource(R.string.label_model), r.model ?: "—", colors)
+            ReadoutRow(stringResource(R.string.label_system_version), r.systemVersion ?: "—", colors)
+            ReadoutRow(stringResource(R.string.label_android), "Android ${r.androidRelease}", colors)
+            ReadoutRow(
+                stringResource(R.string.label_data_avail),
+                if (r.dataAvailBytes != null && r.dataTotalBytes != null) {
+                    "${PartitionMath.formatGiB(r.dataAvailBytes)} / ${PartitionMath.formatGiB(r.dataTotalBytes)}"
+                } else {
+                    "—"
+                },
+                colors,
+            )
+            ReadoutRow(
+                stringResource(R.string.label_root_status),
+                if (r.rootOk) stringResource(R.string.probe_root_ok) else stringResource(R.string.probe_root_denied),
+                colors,
+                valueColor = if (r.rootOk) colors.accent else colors.destructive,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowsCard(r: HomeReading, modifier: Modifier = Modifier) {
+    val colors = LocalGlassColors.current
+    GlasmioCard(modifier) {
+        Column(Modifier.padding(16.dp)) {
+            CardTitle(stringResource(R.string.home_windows_volume), colors)
+            DonutView(
+                segments = r.segments,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                ringDiameter = 168.dp,
+            ) { selected ->
+                DonutCenter(selected, r, colors)
+            }
+            ReadoutRow(stringResource(R.string.label_disk_total), PartitionMath.formatGiB(r.diskTotalBytes), colors)
+            ReadoutRow(
+                stringResource(R.string.label_gpt_allocated),
+                "${PartitionMath.formatGiB(r.gptAllocatedBytes)} / ${PartitionMath.formatGiB(r.diskTotalBytes)}",
+                colors,
+            )
+            ReadoutRow(stringResource(R.string.label_gpt_free), PartitionMath.formatGiB(r.gptFreeBytes), colors)
+            ReadoutRow(stringResource(R.string.label_partition_count), r.partitionCount.toString(), colors)
+            ReadoutRow(
+                stringResource(R.string.label_esp_partition),
+                "${PartitionMath.formatGiB(r.espBytes)} · ${stringResource(R.string.home_gpt_basis_note)}",
+                colors,
+            )
+            ReadoutRow(stringResource(R.string.label_windows_partition), PartitionMath.formatGiB(r.windowsBytes), colors)
+        }
+    }
+}
+
+@Composable
+private fun DonutCenter(selected: DonutSegment?, r: HomeReading, colors: GlassColors) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (selected == null) {
+            val pct = (r.gptAllocatedBytes.toFloat() / r.diskTotalBytes.coerceAtLeast(1L) * 100).toInt()
+            Text(
+                text = "$pct%",
+                style = GlasmioTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Monospace),
+                color = colors.content,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(R.string.home_gpt_allocated_pct),
+                style = GlasmioTheme.typography.labelLarge,
+                color = colors.secondaryContent,
+            )
+        } else {
+            Text(
+                text = selected.label,
+                style = GlasmioTheme.typography.titleMedium,
+                color = groupColor(selected.group),
+            )
+            Text(
+                text = PartitionMath.formatGiB(selected.bytes),
+                style = GlasmioTheme.typography.headlineLarge.copy(fontFamily = FontFamily.Monospace),
+                color = colors.content,
+            )
+            val pct = (HomeMath.fraction(selected.bytes, r.diskTotalBytes) * 100).toInt()
+            Text(
+                text = "$pct% ${stringResource(R.string.home_selected_of_total)}",
+                style = GlasmioTheme.typography.labelLarge,
+                color = colors.secondaryContent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticFooter(r: HomeReading, contentColor: Color) {
+    val channelLabel = when (r.channel) {
+        com.caihong.flashshell.data.LivePartitionSource.PartitionSource.Proc -> "live /proc/partitions"
+        com.caihong.flashshell.data.LivePartitionSource.PartitionSource.Sysfs -> "live /sys/block/sda"
+        com.caihong.flashshell.data.LivePartitionSource.PartitionSource.Fixture -> "fixture"
+    }
+    Text(
+        text = stringResource(
+            R.string.home_diag_note,
+            channelLabel,
+            r.diag.procRows,
+            r.diag.sysfsRows,
+            if (r.diag.byNameOk) "OK" else "需 root",
+        ),
+        style = GlasmioTheme.typography.bodySmall,
+        color = contentColor.copy(alpha = 0.55f),
+        modifier = Modifier.padding(top = 12.dp),
+    )
+}
+
+@Composable
+private fun CardTitle(text: String, colors: GlassColors) {
+    Text(
+        text = text,
+        style = GlasmioTheme.typography.labelLarge,
+        color = colors.secondaryContent,
+        modifier = Modifier.padding(bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun ReadoutRow(
+    title: String,
+    value: String,
+    colors: GlassColors,
+    valueColor: Color = colors.content,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = GlasmioTheme.typography.bodyLarge, color = colors.secondaryContent)
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = value,
+            style = GlasmioTheme.typography.bodyLarge,
+            color = valueColor,
+            fontFamily = FontFamily.Monospace,
+            textAlign = TextAlign.End,
+        )
+    }
+}
+
+@Composable
+private fun LoadingBlock(contentColor: Color) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(32.dp),
+    ) {
+        CircularProgressIndicator(color = contentColor, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.home_loading),
+            style = GlasmioTheme.typography.bodyLarge,
+            color = contentColor.copy(alpha = 0.6f),
+        )
     }
 }

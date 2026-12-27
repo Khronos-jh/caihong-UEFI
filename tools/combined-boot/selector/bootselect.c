@@ -1,4 +1,4 @@
-/* caihong 合体 BOOT 选择器（M2-v5：正确 EL 分派 + DAIF 掩窗 + x0=DTB 透传）
+/* caihong 合体 BOOT 选择器（M2-v7：图形 picker + FDT 门控 + CHSB2 读者）
  *
  * 版本史（全部有真机实证背书）：
  *   M1.5 (2ed81a73)：76B 手写 asm，无栈、不写内存、不碰 VBAR —— 双 target 可用。
@@ -11,32 +11,6 @@
  *     异常/中断 → chv_abort_go → 跳回 shim 重入 SEC → 死循环 → 看门狗 DLOAD
  *     （default-android 的安卓支路也被劫持表殃及：FIQ/pending 异常在 ABL 交
  *     接态本由 ABL 自己的表兜住，v3 把它们导进了我们的跳板）。
- *   M2-v6 (2026-12-25)：逃逸窗双态常开 + 翻转语义。v5 的键窗只在
- *     target=1（默认 UEFI）态存在、逃逸=本次回 Android；Android 默认
- *     态（日常驱动）无键窗直跳。现对称化：无论默认哪边，~3s 窗内按住
- *     【音量下】或【电源】≥150ms = 本次翻转到另一边（不重刷请求页、
- *     不持久化）。默认 Android 态按住 = 本次 UEFI→Windows（用户需求）；
- *     默认 UEFI 态按住 = 本次回 Android（#87③ 实证语义保留）。
- *   M2-v7 (2026-12-26)：N1 修复（预工作批 #141；R1 裁定 N1+N2 同批）。
- *     Android 支路 x4-x7 清零（x4 未清=代码级实锤缺陷：arm64 boot 协议
- *     x1-x7 应全 0；keys 件 C 帧/SPMI 轮询污染面大）。收尾复核（嫌疑①）
- *     审计结论：disarm(VBAR/DAIF)→restore_sp_and_jump(SP)→跳前零指令零
- *     访存链设计正确；异常兜底 abort_go 恢复五元组后跳 shim=可用行为；
- *     运行时定性由 default-android-nokeys 变体（N2）真机二分。
- *     ANDROID_STEXT 口径复核：krel 一致（CI 动态注入 layout.json
- *     stext_krel；Makefile 默认=我方原厂镜像实测 0x1C3AFC4，换镜像必须
- *     verify 重取）。
- *   M2-v8 (2026-12-27)：N3 诊断门控（预工作批 #142；N2 真机二分结果驱动）。
- *     N2（build-combined-boot run 52042077295 artifact，同源 v7）：
- *     default-android-nokeys ≤25s 进安卓 vs default-android（keys）挂死
- *     → 候选③（STEXT 口径）排除、嫌疑②（x4-x7）修复无害确认、挂死面
- *     isolated 到 keys 件保护窗链（嫌疑①子集）。v8 增两个编译期门控做
- *     窗内二分（默认全开 = v7 行为逐字不变，仅预处理器指令差异）：
- *       SEL_WINDOW=0 摘逃逸窗体（SPMI observer 读=选择器内唯一消费者，
- *         该通道只在 UEFI DXE 期活体验证过、ABL 交棒态未验证；领先假设
- *         =MMIO 读总线 stall → 定屏零枚举）；
- *       SEL_NOVBAR=1 摘 VBAR 武装/解除（保留 SP 槽写+私有栈+清零+
- *         restore_sp_and_jump），二阶分离 VBAR 劫持链。
  *   M2-v4.2 (6ac8e2a)：default-android 卡 ABL 橙色警告屏、default-uefi 900E，
  *     反汇编逐条定案两桩（v5 全修）：
  *       A) CurrentEL 分派整体高一档（读值=EL<<2，代码把 #4 当 EL2 用）
@@ -44,18 +18,54 @@
  *          → default-uefi 必 900E，且异常兜底自身同病。
  *       B) 安卓支路 x0 清零 → 内核丢 DTB 早死在出画前 → 屏停橙色警告。
  *          arm64 boot 协议：x0 = DTB（ABL 原交值），x1-x3 = 0。
+ *   M2-v5 (9f04cc9 反汇编定案后)：符号差寻址修双重基数，双 target 真机通过。
+ *   M2-v6 (f1199f3，2026-12-25)：逃逸窗双态常开 + 翻转语义（无论默认哪边，
+ *     ~3s 窗内按住音量下或电源 ≥150ms = 本次翻转到另一边，不重刷不持久）。
+ *   M2-v7-FUSED (2026-12-27，融合批 #150)：GUI 线 v7 模块化骨架 × 主仓
+ *     v9-v11 形态修复线融合注入——①逃逸窗 hand-asm 化（chv_keys.c
+ *     ChvKeysEscapeWindow=naked noinline 单一同构块，v11 窗体逐字移植，
+ *     块内零 bl，形态确定性=免疫编译器漂移；v6 C 编译窗体=#143 考古定案
+ *     的回归毒物形态）；②arm/disarm 内联 asm clobber 加 "cc"（v11 根因
+ *     同源预防：cmp 写 NZCV 未声明=标志链跨 asm 调度风险）；③翻转消费
+ *     变量化（keys 先存局部变量=数据依赖，不跨 asm 标志链）；④x4-x7
+ *     清零（v7 N1 修复原子，GUI 线从 v6 迁移缺失——android 收尾+nokeys
+ *     路径双补足）；⑤单 guard+统一分叉（GUI 线继承 v6 正确结构，v9 双
+ *     guard 硬跳缺陷从未引入本线）；⑥AAPCS 形参契约（真机挂死根治：
+ *     selector_main(dtb_x0, self_x1) 以形参承接入口桩已置的 x0=DTB/x1=self，
+ *     删除裸读物理寄存器的输出 asm——裸读未声明输入，可被后续调用的实参
+ *     装配调度抢跑，self/DTB 双捕获垃圾 → base/tbl 全垃圾 → 分叉 br 垃圾
+ *     地址 fault 停第一屏；bin 反asm实证，v11 monolith 无早期调用侥幸
+ *     未爆，模块化读者调用引爆该潜伏 UB）。
+ *   M2-v7 (GUI 批，2026-12-26)：图形 picker + FDT 门控 + CHSB2 读者。
+ *     模块提取（chv_keys/chv_fdt/chv_chsb2/chv_picker/chv_font，v6 配方
+ *     逐字迁移零行为变更）；新增门控优先级：bootmonitor.bootmode=
+ *     recovery/poweroff_cg → 原厂直通（根治 recovery 边界，不画页不轮询）
+ *     > sunuefi.boot=uefi → 强制 UEFI（调试通道）> CHSB2 请求页（v2 记录
+ *     仲裁，v1 兼容）> Android 安全基线。图形前提 = walker 对 splash_region
+ *     （0xD5100000/0x2B00000）的逐字证明；任何解析失败/证明缺失 = 回落
+ *     v6 对称翻转键行为（安全方向）。设计参照 SunUEFI BSD 件自行实现
+ *     （DESIGN-GUI-2026-12-26.md）；常量按本机 DTB 三证重导（设备相关禁抄）。
  *
- * v4 设计不变量：
- *   1) VBAR 只在逃逸窗口那 ~3 秒内指向我们的表（keys 件 target=1 时）；
+ * v4 起设计不变量（v5/v6/v7 继承，逐条守）：
+ *   1) VBAR 只在逃逸窗口那 ~3 秒内指向我们的表（keys 件）；
  *      窗口结束/异常兜底【都先恢复原 VBAR 再跳】任何系统。
- *   2) 私有栈只在 keys 件启用（C 帧需要）；跳 shim/stext 前恢复交接时原 SP
- *      （probwrite 实测：沿用 ABL SP 直通 = 可用行为，恢复即回到该状态）。
+ *   2) 私有栈只在 keys 件启用（C 帧需要）；跳 shim/stext 前恢复交接时原 SP。
  *   3) 数据槽（chv_vectors+0x880..0x89F）由 .org 钉死偏移；arm/abort 按
  *      表头恒定相对寻址，不依赖链接器函数排布。
  *   4) SEL_KEYS=0 诊断件 = 旧 76B nokeys 语义逐条复刻（只多 mov x1），零写、
  *      零 VBAR、零 SP 改动；SEL_PROBE=1 探针件再 +1 条 str。两件事各测各的。
- *   5) 逃逸窗全程 DAIF 全掩（arm 起效、disarm/abort_go 恢复原值）：任何
- *      pending/新到中断都不会打进我们的表；进 shim/stext 前 DAIF 必已复原。
+ *   5) 逃逸窗/图形窗全程 DAIF 全掩（arm 起效、disarm/abort_go 恢复原值）：
+ *      任何 pending/新到中断都不会打进我们的表；进 shim/stext 前 DAIF 必已复原。
+ *   6) FDT walker/chsb2 读者纯只读、有界、byte-wise（-mstrict-align）、永不
+ *      fault（垃圾指针/膨胀件 = 结构非法即回落，限界前提=DTB totalsize 自报，
+ *      ABL 受信——v7 首次引入 DTB 内存读取，威胁模型同 v6 门控，M-F3 类记录）。
+ *   7) 图形 picker 全程在 VBAR 武装 + DAIF 全掩窗内运行；窗内异常经
+ *      abort_go 恢复原表无条件跳 shim（UEFI 侧；v6 继承行为，可恢复；非仲裁目标）。
+ *   8) fb 写仅限 walker 逐字证明后的 splash_region（0xD5100000/0x2B00000），
+ *      MMU-off 恒等映射直写；交棒任何系统前 dc cvac 全屏 + dsb（PoC 纪律）。
+ *   9) 选择 boot-only：picker 不写请求页；持久化唯一通道 = CHSB2 写者三件
+ *      （packer 构建期 / bootswitch.ps1 Windows 工程通道 / CaiHongSetDefault
+ *      UEFI 产品通道，M4 门控）。
  *
  * 运行环境：ABL 把 kernel 段整体加载到某基址后跳 Image 入口；Image 的 code1
  * 被改成 B 到本文件（krel = SEL_KREL）。原厂内核尚未执行 relocate_kernel，
@@ -63,25 +73,35 @@
  * 取符号地址（adr）得到的是【运行时全地址】，与 base 叠加会双重基数（v4 血案）；
  * 跨段引用一律用「符号差 = 链接期常数」或「self + 常数」两种安全式。
  *
- * 行为（v6 起双态对称）：
- *   请求页 target 定默认（0=Android，1=UEFI；缺失/损坏/垃圾 → Android
- *   安全基线不变）；无论默认哪边，开机 ~3s 逃逸窗内按住【音量下】或
- *   【电源】≥150ms = 本次翻转到另一边（不重刷页、不持久化）；无按键/
- *   异常/超窗 → 照默认跳。默认 Android 态按住 = 本次 UEFI→Windows；
- *   默认 UEFI 态按住 = 本次回 Android（#87③ 实证语义）。
+ * 行为（v7）：
+ *   FDT 门控命中 bootmonitor.bootmode=recovery/poweroff_cg → 原厂 stext 直通
+ *     （忽略请求页与键窗——recovery/充电边界根治）；
+ *   FDT 门控命中 sunuefi.boot=uefi → 强制 BootShim（忽略请求页与键窗）；
+ *   否则按 CHSB2 请求页：v2 记录仲裁（magic/ver/size/target/seq/crc/generation/
+ *     reserved 全检）→ v1 兼容映射（magic/target/~target）→ 无效/全零/半写/
+ *     垃圾一律回落 Android（安全基线不变）；
+ *   图形件（SEL_GRAPHICS=1 且 splash_region 逐字证明）→ 3 秒图形 picker
+ *     （音量上=ANDROID/音量下=UEFI/电源短按确认/导航重置倒计时/初始按住键
+ *     无效/和弦不发射/读键失败走默认/倒计时结束进默认）；
+ *   否则 → v6 对称翻转逃逸窗（~3s 内按住音量下或电源 ≥150ms = 本次翻转；
+ *     融合批 #150 起 = v11 hand-asm 窗体形态，chv_keys.c ChvKeysEscapeWindow
+ *     naked 单一同构块，块内零 bl，形态确定性免疫编译器漂移）。
  *
- * 按键配方 = uefi/caihongPkg/Drivers/CaiHongSpmiKeys（活体验证）：
- *   ARB_CORE 0x0C400000 / ARB_CFG 0x0C42D000 / ARB_OBS 0x0C440000；
- *   APID 搜 (CORE+0x2000+4*I>>8)&0xFFF==PPID 且 CFG+4*I owner==0；
- *   读一字节：OBS+0x20*A 写命令 (1<<27)|((addr&0xFF)<<4)，+8 bit0 done，
- *   数据 +0x18；PMK8550 PON 0x013 RT_STS 0x1310（bit7 电源/bit6 RESIN）；
- *   PM8550 GPIO6 0x18D RT_STS 0x8D10 bit0 低有效=音量下。零 PMIC 写。
+ * 按键配方（chv_keys.h，= uefi/caihongPkg/Drivers/CaiHongSpmiKeys 同一套
+ * 活体验证常量；本机 RESIN=音量上/GPIO6=音量下，与 SunUEFI piano 相反——
+ * 设备相关禁抄，以本机活证 + CaiHongSpmiKeys 驱动实例（RESIN=VOL_UP）
+ *     + docs/input-device-analysis.md 极性表为准）。
  *
  * SPDX 与上游无关，本工程原创。
  */
 #include <stdint.h>
 
-#define REQ_MAGIC      0x43485342u   /* 'CHSB' */
+#include "chv_chsb2.h"
+#include "chv_fdt.h"
+#include "chv_keys.h"
+#include "chv_picker.h"
+
+#define REQ_MAGIC      0x43485342u   /* 'CHSB'（CHSB2 记录沿用同 magic） */
 #define TARGET_ANDROID 0u
 #define TARGET_UEFI    1u
 
@@ -95,13 +115,7 @@
 #define SHIM_KREL    0x2410000UL    /* BootShim 在 kernel 段内的偏移 */
 #endif
 #ifndef ANDROID_STEXT
-/* 原厂 Image code1 的原始目标（krel 口径：相对 kernel 段基址、不含 PAGE，
- * 与 SEL_KREL/SHIM_KREL/REQ_KREL 同口径——接手人 N1 第 3 问的复核结论）。
- * CI 由 layout.json stext_krel 动态注入（combine verify 从原厂 code1 的
- * B 指令反解）；此默认值=我方原厂镜像实测 0x1C3AFC4，仅手动构建回退，
- * 换原厂镜像必须重新取值，否则跳飞=定屏。两机取值差异（我方 0x1C3AFC4 /
- * 接手人 0x1C2C7BC）=原厂镜像不同，非口径错误。 */
-#define ANDROID_STEXT 0x1C3AFC4UL
+#define ANDROID_STEXT 0x1C3AFC4UL   /* 原厂 Image code1 的原始目标 */
 #endif
 #ifndef SEL_KEYS
 #define SEL_KEYS 1                  /* 0 = 诊断件：旧 76B nokeys 语义复刻 */
@@ -109,11 +123,11 @@
 #ifndef SEL_PROBE
 #define SEL_PROBE 0                 /* 1 = 写探针（须配 SEL_KEYS=0）：+1 str */
 #endif
-#ifndef SEL_WINDOW
-#define SEL_WINDOW 1                /* 0 = 诊断件：摘逃逸窗（SPMI 唯一消费者；N3） */
+#ifndef SEL_FDTGATE
+#define SEL_FDTGATE 1               /* v7：FDT 门控（recovery/充电根治 + fb/键证明） */
 #endif
-#ifndef SEL_NOVBAR
-#define SEL_NOVBAR 0                /* 1 = 诊断件：不武装/解除 VBAR（保留 SP 槽+私有栈；N3） */
+#ifndef SEL_GRAPHICS
+#define SEL_GRAPHICS 1              /* v7：图形 picker（缺失证明 = 回落 v6 键窗） */
 #endif
 
 static inline void jump(uintptr_t addr)
@@ -123,136 +137,9 @@ static inline void jump(uintptr_t addr)
 }
 
 #if SEL_KEYS
-/* ---- SPMI arb v2（与 CaiHongSpmiKeys 同一套已验证常量） ---- */
-/* N3（批 #142）：整块 SPMI 消费区在 SEL_WINDOW=0 时编译摘除（逃逸窗=唯一
- * 消费者；-Werror 下未用静态函数会报错，故整块门控）。 */
-#if SEL_WINDOW
-#define ARB_CORE       0x0C400000ULL
-#define ARB_CFG        0x0C42D000ULL
-#define ARB_OBS        0x0C440000ULL
-#define PPID_PON       0x013U        /* PMK8550 PON   (SID 0) */
-#define PPID_GPIO6     0x18DU        /* PM8550  GPIO6 (SID 1) */
-#define ADDR_PON_RT_STS  0x1310U
-#define ADDR_GPIO6_RT_STS 0x8D10U
-#define KEY_POWER      0x01U          /* PON bit7 KPDPWR   */
-#define KEY_VOL_UP     0x02U          /* PON bit6 RESIN    */
-#define KEY_VOL_DOWN   0x04U          /* GPIO6 bit0 低有效 */
-
-#define WINDOW_US      3000000ULL     /* 逃逸窗口 ~3s（按 CNTFRQ 折算） */
-#define WINDOW_ITERS   30000U         /* 计数器冻结时的轮询硬顶 */
-#define HOLD_MIN       3U             /* 连续 3 次读到按下 ≈150ms+ */
-#define SPMI_SPIN      400U           /* 单事务自忙等上限 */
-
-static inline uint32_t mmio32(uintptr_t addr)
-{
-	return *(volatile const uint32_t *)addr;
-}
-
-static inline void mmio32_w(uintptr_t addr, uint32_t val)
-{
-	*(volatile uint32_t *)addr = val;
-}
-
-/* observer 通道一字节 EXT_READL：只写 +0 命令字（+4 保留字段绝不碰），
- * 轮询 +8，读 +0x18。返回 0 成功，-1 事务错，-2 超时。 */
-static int spmi_read_byte(uint32_t apid, uint32_t addr, uint8_t *out)
-{
-	uintptr_t ch = (uintptr_t)(ARB_OBS + 0x20ULL * apid);
-	mmio32_w(ch + 0x00, (1u << 27) | ((addr & 0xFFu) << 4)); /* cmd */
-	for (uint32_t i = 0; i < SPMI_SPIN; ++i) {
-		uint32_t st = mmio32(ch + 0x08);
-		if (st & 1u) {
-			if (st & 0xEu)
-				return -1;                 /* 事务出错 */
-			*out = (uint8_t)(mmio32(ch + 0x18) & 0xFFu);
-			return 0;
-		}
-		for (volatile uint32_t d = 0; d < 60u; ++d)
-			;
-	}
-	return -2;                              /* 超时 */
-}
-
-/* PPID -> APID（owner==0 即 AP 持有）。找不到返回 0xFFFF。 */
-static uint32_t spmi_find_apid(uint32_t ppid)
-{
-	uint32_t ver = mmio32((uintptr_t)ARB_CORE);
-	uint32_t cnt = mmio32((uintptr_t)ARB_CORE + 4) & 0x7FFu;
-	if ((ver & 0xF0000000u) != 0x70000000u || cnt == 0 || cnt > 1024)
-		return 0xFFFFu;
-	for (uint32_t i = 0; i < cnt; ++i) {
-		uint32_t map = mmio32((uintptr_t)ARB_CORE + 0x2000u + 4u * i);
-		if (map != 0 && ((map >> 8) & 0xFFFu) == ppid) {
-			if ((mmio32((uintptr_t)ARB_CFG + 4u * i) & 7u) == 0)
-				return i;
-		}
-	}
-	return 0xFFFFu;
-}
-#endif /* SEL_WINDOW */
-
-/*
- * 逃逸窗口：poll PON/GPIO6 RT_STS，返回 KEY_POWER|KEY_VOL_DOWN 中按满
- * HOLD_MIN 次者；任何前置失败（ARB 不可读/APID 缺/事务连错）提前收工返回 0。
- * 音量上（RESIN）刻意不算逃逸——保留给 M3 图形菜单的方向键。
- * 【只在 VBAR 已武装、私有栈已立好时被调用】。
- */
-static uint32_t keys_escape_window(void)
-{
-#if SEL_WINDOW
-	uint32_t apid_pon  = spmi_find_apid(PPID_PON);
-	uint32_t apid_gpio = spmi_find_apid(PPID_GPIO6);
-	if (apid_pon == 0xFFFFu || apid_gpio == 0xFFFFu)
-		return 0;
-
-	uint64_t freq;
-	__asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
-	uint64_t deadline = 0;
-	if (freq >= 1u && freq < (1u << 28)) {
-		uint64_t cv;
-		__asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(cv));
-		deadline = cv + freq * (WINDOW_US / 1000000ULL);
-	}
-
-	uint32_t hold_p = 0, hold_g = 0, err = 0;
-	for (uint32_t it = 0; it < WINDOW_ITERS; ++it) {
-		uint8_t pon, gpio;
-		int rp = spmi_read_byte(apid_pon, ADDR_PON_RT_STS, &pon);
-		int rg = spmi_read_byte(apid_gpio, ADDR_GPIO6_RT_STS, &gpio);
-		if (rp != 0 || rg != 0) {
-			if (++err >= 16u)
-				return 0;              /* SPMI 不配合：直接走默认 */
-			continue;
-		}
-		err = 0;
-		hold_p = (pon & 0x80u) ? hold_p + 1 : 0;   /* 电源 */
-		hold_g = (gpio & 0x01u) == 0 ? hold_g + 1 : 0; /* 音量下（低有效） */
-		if (hold_g >= HOLD_MIN)
-			return KEY_VOL_DOWN;
-		if (hold_p >= HOLD_MIN)
-			return KEY_POWER;
-		if (deadline) {
-			uint64_t cv;
-			__asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(cv));
-			if (cv >= deadline)
-				return 0;
-		}
-	}
-	return 0;
-#else
-	/* N3 诊断（SEL_WINDOW=0，批 #142）：窗体跳过直走默认。N2 真机二分
-	 * （build-combined-boot run 52042077295 artifact，同源 v7）：
-	 * default-android-nokeys ≤25s 进安卓 vs default-android（keys）挂死
-	 * → 挂死面 isolated 到 keys 件保护窗链；本窗=选择器内唯一 SPMI
-	 * observer 消费者，该通道只在 UEFI DXE 期活体验证过、ABL 交棒态
-	 * 从未验证（领先假设：MMIO 读总线 stall = 定屏零枚举症状）。 */
-	return 0;
-#endif
-}
-
 /* ---- 异常向量（arm 期才生效；当前 EL 8 项 → 全量恢复后跳 shim；
- * 低 EL 项内核未启动不可能命中，wfi 兜卫生）。.org 钉死数据槽偏移。 ---- */
-/* v5 起 CurrentEL 分派铁律：读出值 = EL<<2（EL1→4 / EL2→8 / EL3→12）。
+ * 低 EL 项内核未启动不可能命中，wfi 兜卫生）。.org 钉死数据槽偏移。 ----
+ * v5 起 CurrentEL 分派铁律：读出值 = EL<<2（EL1→4 / EL2→8 / EL3→12）。
  * 必须 #4→vbar_el1、#8→vbar_el2、其余→vbar_el3。v4.2 之前映射整体高了一档
  * （EL1 去碰 vbar_el2 = 非法指令 → 交棒 EL 下必 900E，6ac8e2a 反汇编坐实）。 */
 __asm__(
@@ -266,8 +153,8 @@ __asm__(
 	"b chv_abort_go\n"  ".balign 0x80\n"   /* SE cur EL */
 	"b chv_abort_go\n"  ".balign 0x80\n"   /* S  cur EL, SP_ELx */
 	"b chv_abort_go\n"  ".balign 0x80\n"   /* I  */
-	"b chv_abort_go\n"  ".balign 0x80\n"   /* FI */
-	"b chv_abort_go\n"  ".balign 0x80\n"   /* SE */
+	"b chv_abort_go\n"  ".balign 0x80\n"   /* FI  */
+	"b chv_abort_go\n"  ".balign 0x80\n"   /* SE  */
 	"b chv_halt\n"      ".balign 0x80\n"
 	"b chv_halt\n"      ".balign 0x80\n"
 	"b chv_halt\n"      ".balign 0x80\n"
@@ -353,10 +240,7 @@ __attribute__((section(".text._start"))) __attribute__((naked)) void _start(void
 extern const unsigned char chv_vectors[]; /* 链接地址 == 槽内偏移（combine 原样嵌入） */
 
 /* 武装：掩中断 → 存 ABL x0 / shim 地址 / 原 VBAR / 原 DAIF → 再把 VBAR 指
- * 到我们的表。EL 分派按 v5 铁律（#4→EL1 / #8→EL2 / 其余→EL3）。
- * N3（批 #142）：SEL_NOVBAR=1 时本函数与 disarm 同摘（二阶分离 VBAR 劫持
- * 链；SP 槽 0x898 由 _start 写、restore_sp_and_jump 读，不受影响）。 */
-#if !SEL_NOVBAR
+ * 到我们的表。EL 分派按 v5 铁律（#4→EL1 / #8→EL2 / 其余→EL3）。 */
 static inline void arm_protection(uintptr_t tbl, uint64_t ablx0, uintptr_t shim)
 {
 	__asm__ volatile(
@@ -389,13 +273,10 @@ static inline void arm_protection(uintptr_t tbl, uint64_t ablx0, uintptr_t shim)
 		"6:\n"
 		:
 		: "r"(tbl), "r"(ablx0), "r"(shim)
-		: "x9", "x10", "x11", "x12", "memory");
+		: "x9", "x10", "x11", "x12", "memory", "cc");
 }
 
-#endif /* !SEL_NOVBAR */
-
 /* 解除武装：恢复原 VBAR + 原 DAIF（正常走完窗口 / 提前收工的路径）。 */
-#if !SEL_NOVBAR
 static inline void disarm_protection(uintptr_t tbl)
 {
 	__asm__ volatile(
@@ -414,10 +295,8 @@ static inline void disarm_protection(uintptr_t tbl)
 		"3:msr daif, x11\n"
 		:
 		: "r"(tbl)
-		: "x9", "x10", "x11", "memory");
+		: "x9", "x10", "x11", "memory", "cc");
 }
-
-#endif /* !SEL_NOVBAR */
 
 /* 恢复交接态原 SP 并立即跳走：恢复之后到目标入口之间【零指令、零访存】，
  * 彻底杜绝编译器在旧 SP 语境下再写栈。 */
@@ -437,74 +316,119 @@ static inline void restore_sp_and_jump(uintptr_t tbl, uintptr_t target)
 }
 #endif /* SEL_KEYS */
 
-void selector_main(void)
+/* AAPCS 形参契约（融合批 #150 真机挂死修复，CI 轮 5）：入口桩三形态
+ * （keys/nokeys/probe）b selector_main 前均已置 x0=ABL 交接 DTB、x1=self，
+ * 恰为 AAPCS 前两个实参寄存器。原实现以输出 asm 裸读物理寄存器 x1/x0
+ * 承接 self/DTB——裸读未声明为输入，寄存器分配器不知其被读，读者实参
+ * 装配（add x1, sp, #0x20）被调度到 asm 之前执行，self/DTB 双捕获成
+ * 垃圾 → base/tbl 全垃圾 → arm 武装 VBAR 到垃圾地址 → 窗体后分叉 br
+ * 垃圾地址 fault → 停第一屏（bin 反asm实证：mov x21, x1 位于 add x1,
+ * sp, #0x20 之后）。改走形参：值由调用约定承载，prologue 必先存后毁，
+ * 构造性免疫调度器抢跑。 */
+void selector_main(uint64_t dtb_x0, uintptr_t self_x1)
 {
-	uintptr_t self;
-	__asm__ volatile("mov %0, x1" : "=r"(self));
-	uintptr_t base = self - SEL_KREL;          /* kernel 段运行时基址 */
-	volatile const uint32_t *r =
-		(volatile const uint32_t *)(base + REQ_KREL);
-	uint64_t x0;
-	__asm__ volatile("mov %0, x0" : "=r"(x0)); /* ABL 交接信息，原样带给 shim/FD */
+	uintptr_t base = self_x1 - SEL_KREL;       /* kernel 段运行时基址 */
 
-	uint32_t magic  = r[0];
-	uint32_t target = r[1];
-	uint32_t inv    = r[2];
+	/* 1) CHSB2 请求页仲裁（v2 记录；v1 兼容；无效→NONE→Android 基线）。 */
+	ChvPageReq req;
+	unsigned pr = ChvReadRequestPage(
+		(volatile const uint8_t *)(base + REQ_KREL), &req);
+	int to_uefi = (pr != CHV_PAGE_NONE && req.Target == CHV_TARGET_UEFI);
 
-	/* 只有 magic 正确且 target/~target 自洽才认；其余（全零、垃圾、半写）
-	 * 一律退回 Android，保证任何异常下设备仍可正常开机。 */
-	int to_uefi = (magic == REQ_MAGIC && target == TARGET_UEFI &&
-			inv == (target ^ 0xFFFFFFFFu));
+	/* 2) FDT 门控（v7 新增；有界只读，arm_protection 之前执行——纯只读，
+	 *    不触碰 VBAR/SP/DAIF 任一 v6 不变量；walker 自身设计为永不 fault）。
+	 *    优先级：bootmode 直通 > sunuefi 显式路由 > 请求页（v6/v7 语义）。 */
+	int passthrough = 0, force = 0, fb_ok = 0;
+#if SEL_FDTGATE
+	{
+		ChvFdtResult fr = ChvFdtWalk((const uint8_t *)(uintptr_t)dtb_x0,
+		                             CHV_FDT_MAX);
+		if (fr.Gate == CHV_GATE_STOCK) {
+			to_uefi = 0;               /* recovery/充电：直通原厂内核，根治边界 */
+			passthrough = 1;           /* 不读页语义覆盖/不画页/不轮询键 */
+		} else if (fr.Gate == CHV_GATE_UEFI) {
+			to_uefi = 1;               /* sunuefi.boot=uefi：显式强制路由 */
+			force = 1;
+		}
+		fb_ok = (fr.Proofs & CHV_PROOF_FB) != 0u;   /* splash_region 逐字证明 */
+	}
+#endif
+#if !SEL_KEYS || !SEL_GRAPHICS
+	/* 诊断件中间量 void 化（消费者组合覆盖：SEL_KEYS=0=keys 件摘除→
+	 * passthrough/force/fb_ok 无消费者；SEL_GRAPHICS=0=picker 摘除→
+	 * fb_ok 无消费者；CI round 2 nokeys / round 3 nographics 两构建门
+	 * 实证；void 化已消费变量合法无警告）。FDT 路由输出（to_uefi 直赋）
+	 * 照常生效不受影响——诊断件语义=无 SPMI/计数器代码调用，DTB 只读
+	 * 门控保留。 */
+	(void)passthrough; (void)force; (void)fb_ok;
+#endif
 
 #if SEL_KEYS
-	{	/* keys 件到此分叉：两条支路都经 restore_sp_and_jump 原子收尾。
+	{	/* keys 件到此分叉：所有支路都经 restore_sp_and_jump 原子收尾。
 		 * tbl 必须用【符号差】：本镜像链接地址=0 且运行时被整体搬移，
 		 * (uintptr_t)chv_vectors 经 adr 取到的是已重定位的运行时全地址
 		 * (L+0x2400800)，再叠加 base 即双重基数 → ldr 垃圾地址 → v4 件
 		 * 双 target 900E 的真凶（9f04cc9 反汇编实证）。
 		 * chv_vectors - &_start 是纯链接期常数，运行时不变量。 */
-		uintptr_t tbl = self + ((uintptr_t)chv_vectors - (uintptr_t)&_start);
-		/* v6（2026-12-25 用户需求）：逃逸窗双态常开 + 翻转语义。v5 只
-		 * 在 to_uefi=1（默认 UEFI）态开窗口（逃逸=本次回 Android），
-		 * Android 默认态无键窗直跳。现无论默认哪边，~3s 窗内按住音量下
-		 * 或电源 ≥150ms = 本次翻转到另一边（不重刷请求页、不持久化）。
-		 * 页无效/全零/垃圾的安全基线不变（to_uefi 起跳 0），逃逸键 =
-		 * 用户显式意图，翻转照常生效。 */
-#if !SEL_NOVBAR
-		arm_protection(tbl, x0, base + SHIM_KREL);
+		uintptr_t tbl = self_x1 + ((uintptr_t)chv_vectors - (uintptr_t)&_start);
+		/* 融合批 #150：翻转消费变量化（keys 先存局部变量=数据依赖，不跨
+		 * arm/disarm 内联 asm 标志链——v11 cc 修复的同源双保险）；逃逸窗
+		 * = v11 hand-asm 形态（chv_keys.c ChvKeysEscapeWindow，naked 单一同
+		 * 构块，块内零 bl，形态确定性免疫编译器漂移）。 */
+		uint32_t keys = 0;
+		arm_protection(tbl, dtb_x0, base + SHIM_KREL);
+		if (!passthrough && !force) {
+#if SEL_GRAPHICS
+			if (fb_ok) {
+				/* 图形 picker（3 秒，boot-only）。计数频率非法 = 回落
+				 * v6 翻转窗（保持 v6 全路径可用性）。 */
+				uint64_t freq = ChvCounterFreq();
+				if (freq >= 1000000ull && freq <= 2000000000ull) {
+					unsigned sel = ChvPickerChoose((unsigned)to_uefi, 1, freq);
+					to_uefi = (sel != 0u);
+					ChvPickerFinish((unsigned)to_uefi);
+				} else {
+					keys = ChvKeysEscapeWindow();
+				}
+			} else
 #endif
-		if (keys_escape_window())
-			to_uefi = !to_uefi;   /* 本次翻转；不重刷、不持久化 */
-#if !SEL_NOVBAR
+			{
+				/* v6 对称翻转逃逸窗（fb 未证明/图形关闭/门控关闭时原样可用；
+				 * 融合批 #150 起 = v11 hand-asm 窗体，形态确定性）。 */
+				keys = ChvKeysEscapeWindow();
+			}
+		}
 		disarm_protection(tbl);
-#endif
+		if (keys)
+			to_uefi = !to_uefi;   /* 本次翻转；不重刷、不持久化（变量化消费=数据依赖） */
 		if (to_uefi) {
-			__asm__ volatile("mov x0, %0" :: "r"(x0) : "x0");
+			__asm__ volatile("mov x0, %0" :: "r"(dtb_x0) : "x0");
 			restore_sp_and_jump(tbl, base + SHIM_KREL);
 		}
-	/* 进安卓：x0 必须【原样保留 ABL 交来的 DTB 地址】（arm64 boot 协议）；
-	 * v4.2 清零 x0 → 内核找不到 DTB 早死，屏停在 ABL 橙色警告（实测）。
-	 * v7（N1 修复，批 #141）：x4-x7 同样清零——arm64 boot 协议 x1-x7 应
-	 * 全 0；keys 件 C 帧/SPMI 轮询会污染 x4-x7（nokeys 76B 件无此污染面，
-	 * 当年真机可用不矛盾）；x4 未清=代码级实锤缺陷（接手人补充文件嫌疑②）。
-	 * 清零在 mov x0 之后执行，%0 即便被分入 x4-x7 也是先读后清，顺序安全。 */
-	__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
-			 "mov x4, xzr\nmov x5, xzr\nmov x6, xzr\nmov x7, xzr"
-			 :: "r"(x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7");
-	restore_sp_and_jump(tbl, base + ANDROID_STEXT);
+		/* 进安卓：x0 必须【原样保留 ABL 交来的 DTB 地址】（arm64 boot 协议）；
+		 * v4.2 清零 x0 → 内核找不到 DTB 早死，屏停在 ABL 橙色警告（实测）。
+		 * v7 N1 修复原子（融合批 #150 补足）：x4-x7 同样清零——arm64 boot
+		 * 协议 x1-x7 应全 0；keys 件 C 帧/SPMI 轮询会污染 x4-x7（nokeys
+		 * 76B 件无此污染面）；清零在 mov x0 之后执行，%0 即便被分入 x4-x7
+		 * 也是先读后清，顺序安全。 */
+		__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
+				 "mov x4, xzr\nmov x5, xzr\nmov x6, xzr\nmov x7, xzr"
+				 :: "r"(dtb_x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7");
+		restore_sp_and_jump(tbl, base + ANDROID_STEXT);
 	}
 #endif
 
 	if (to_uefi) {
-		__asm__ volatile("mov x0, %0" :: "r"(x0) : "x0");
+		__asm__ volatile("mov x0, %0" :: "r"(dtb_x0) : "x0");
 		jump(base + SHIM_KREL);
 	}
 
 	/* 进原厂内核：x0 = ABL 交棒的原 DTB 指针（协议要求），x1-x7 = 0
-	 * （v7：N1 修复，与 keys 支路同口径清零 x4-x7，协议健壮性一致）。 */
+	 * （融合批 #150：与 keys 支路同口径清零 x4-x7——nokeys 件无污染面，
+	 * 协议健壮性一致；v7 N1 修复原子补足）。 */
 	__asm__ volatile("mov x0, %0\nmov x1, xzr\nmov x2, xzr\nmov x3, xzr\n"
 			 "mov x4, xzr\nmov x5, xzr\nmov x6, xzr\nmov x7, xzr"
-			 :: "r"(x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7");
+			 :: "r"(dtb_x0) : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7");
 	jump(base + ANDROID_STEXT);
 
 	for (;;)

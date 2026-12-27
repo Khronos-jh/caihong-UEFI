@@ -81,7 +81,10 @@
 #define TARGET_UEFI     1u
 #define FD_BASE         0xA7100000ULL
 #define FD_SIZE         0x400000u         /* 4 MiB 原始非压缩 FD */
-#define EXPECTED_SHA    "e4890b8e56832c75a9a6f8d583c8dbb3d120464a9e725aa4bd15afc412ee0ee9"
+/* 本机基线 = boot_a (sde13) dump（与 vendor/boot/MANIFEST.json、Python 版
+ * 同口径）。上游默认值 e4890b8e… 是维护者机 boot_b，不适用本机；
+ * CI 也可经 --expect-sha256 显式覆盖。 */
+#define EXPECTED_SHA    "ef33fe88539915d0a589f76625bcb6f012589d7839a4b0e69a344799bc9c84bd"
 
 #define SHIM_MIN_BYTES  0x70u             /* BootShim 最小尺寸（头校验需求） */
 
